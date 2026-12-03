@@ -50,6 +50,9 @@ public class GameModel {
     /** Score gained per absorbed bullet. */
     public static final int ABSORB_SCORE = 50;
 
+    /** Score gained when a player bullet destroys an enemy bullet. */
+    public static final int BULLET_KILL_SCORE = 25;
+
     /** Minimum frames between player shots (cooldown). */
     public static final int SHOOT_COOLDOWN = 8;
 
@@ -196,6 +199,7 @@ public class GameModel {
 
         updatePlayerBullets();
         updateEnemyBullets();
+        resolveBulletCrossfire();
         checkCollisions();
         cleanupBullets();
 
@@ -222,6 +226,48 @@ public class GameModel {
             bullet.setX(bullet.getX() + bullet.getVx());
             bullet.setY(bullet.getY() + bullet.getVy());
         }
+    }
+
+    /**
+     * Resolves collisions between player bullets and enemy bullets.
+     * When a player bullet strikes an enemy bullet, both are destroyed
+     * and the player is awarded score. This is what lets the player's
+     * shots "kill" incoming enemy fire.
+     */
+    private void resolveBulletCrossfire() {
+        List<Bullet> deadPlayer = new ArrayList<>();
+        List<Bullet> deadEnemy = new ArrayList<>();
+
+        for (Bullet pb : playerBullets) {
+            for (Bullet eb : enemyBullets) {
+                if (deadEnemy.contains(eb)) {
+                    continue;
+                }
+                if (circlesIntersect(pb, eb)) {
+                    deadPlayer.add(pb);
+                    deadEnemy.add(eb);
+                    score += BULLET_KILL_SCORE;
+                    break; // player bullet is spent on this hit
+                }
+            }
+        }
+
+        playerBullets.removeAll(deadPlayer);
+        enemyBullets.removeAll(deadEnemy);
+    }
+
+    /**
+     * Tests whether two circular bullets overlap.
+     *
+     * @param a the first bullet
+     * @param b the second bullet
+     * @return true if their circles intersect
+     */
+    private static boolean circlesIntersect(Bullet a, Bullet b) {
+        double dx = a.getX() - b.getX();
+        double dy = a.getY() - b.getY();
+        double radii = a.getRadius() + b.getRadius();
+        return dx * dx + dy * dy <= radii * radii;
     }
 
     /**

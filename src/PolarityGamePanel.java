@@ -133,27 +133,18 @@ public class PolarityGamePanel extends GamePanel {
 
     /**
      * Spawns enemy bullets at an interval that slowly tightens over time.
-     * Each volley fires a small cluster of alternating polarities so the
-     * player must switch polarity to absorb rather than dodge.
+     * Each volley drops a single bullet at a random horizontal position
+     * with a random polarity, so the pattern is unpredictable rather
+     * than a fixed cluster.
      */
     private void maybeSpawnEnemyFire() {
         spawnTimer++;
         // Start at every 45 frames, speed up to a floor of 15 frames.
         int interval = Math.max(15, 45 - (spawnTimer / 600));
         if (spawnTimer % interval == 0) {
-            int baseX = rng.nextInt(PLAY_WIDTH - 40);
+            int x = rng.nextInt(PLAY_WIDTH);
             Polarity p = rng.nextBoolean() ? Polarity.CYAN : Polarity.MAGENTA;
-            for (int i = 0; i < 3; i++) {
-                int x = Math.max(0, Math.min(PLAY_WIDTH - 6, baseX + i * 14));
-                model.spawnEnemyBullet(x, -10, p);
-            }
-            // Occasional mixed-polarity strafe.
-            if (rng.nextInt(4) == 0) {
-                Polarity other = (p == Polarity.CYAN)
-                        ? Polarity.MAGENTA : Polarity.CYAN;
-                int x = rng.nextInt(PLAY_WIDTH - 6);
-                model.spawnEnemyBullet(x, -10, other);
-            }
+            model.spawnEnemyBullet(x, -10, p);
         }
     }
 
