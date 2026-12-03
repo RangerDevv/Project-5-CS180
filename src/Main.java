@@ -26,23 +26,21 @@ public class Main {
     private static void createGUI() {
         SwingUtilities.invokeLater(() -> {
             // Initialize JFrame
-            JFrame frame = new JFrame("Sprite Example");
+            JFrame frame = new JFrame("POLARITY - Shoot! Dodge! Get Hit!");
 
-            // Initialize GamePanel to be a dark green
-            GamePanel panel = new GamePanel(Color.decode("#2f7a30"));
+            // Initialize the polarity game panel (drives the GameModel).
+            PolarityGamePanel panel = new PolarityGamePanel();
 
-            // Add 3 PixelSprites to the GamePanel
-            // Courtesy of Veronica Choulga
-            panel.addSprite(new PixelSprite("yellow_ducky.png", 200, 200));
-            panel.addSprite(new PixelSprite("horse_ducky.png", 400, 400));
-            panel.addSprite(new PixelSprite("train_character.png", 400, 100));
-
-            // Set up the frame parameters and make visible
+            // Size the frame to the panel's preferred 600x800 playfield.
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            frame.setSize(800, 600);
+            frame.setResizable(false);
             frame.setLocationRelativeTo(null);
             frame.add(panel);
+            frame.pack();
             frame.setVisible(true);
+
+            // Ensure keyboard focus so input is captured immediately.
+            panel.requestFocusInWindow();
 
             // Start the game loop after the frame is visible
             panel.startGameLoop();
