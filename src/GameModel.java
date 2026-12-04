@@ -1,5 +1,6 @@
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 /**
  * Pure-Java game model for an Ikaruga-style vertical shoot 'em up.
@@ -12,6 +13,8 @@ import java.util.List;
  *   <li>Bullets matching the player's polarity are absorbed (adding energy)</li>
  *   <li>Bullets of the opposite polarity deal damage</li>
  *   <li>The player shoots bullets (key: SPACE)</li>
+ *   <li>Enemies descend from the top with randomized health, size,
+ *       speed, polarity and fire rate &mdash; and they shoot back</li>
  *   <li>Playable boundary is 600 wide by 800 tall</li>
  * </ul>
  *
@@ -44,6 +47,42 @@ public class GameModel {
     /** Radius of enemy bullets. */
     public static final int ENEMY_BULLET_RADIUS = 6;
 
+    /** Speed (pixels per update) of bullets aimed at the player by enemies. */
+    public static final double ENEMY_AIM_BULLET_SPEED = 3.5;
+
+    /** Score gained for destroying an enemy. */
+    public static final int ENEMY_KILL_SCORE = 200;
+
+    /** Minimum enemy radius (hitbox and visual size). */
+    public static final int ENEMY_MIN_RADIUS = 18;
+
+    /** Maximum enemy radius (hitbox and visual size). */
+    public static final int ENEMY_MAX_RADIUS = 28;
+
+    /** Minimum enemy hit points. */
+    public static final int ENEMY_MIN_HEALTH = 4;
+
+    /** Maximum enemy hit points. */
+    public static final int ENEMY_MAX_HEALTH = 10;
+
+    /** Minimum horizontal drift speed of an enemy. */
+    public static final double ENEMY_MIN_SPEED_X = 0.6;
+
+    /** Maximum horizontal drift speed of an enemy. */
+    public static final double ENEMY_MAX_SPEED_X = 1.8;
+
+    /** Minimum downward speed of an enemy. */
+    public static final double ENEMY_MIN_SPEED_Y = 0.5;
+
+    /** Maximum downward speed of an enemy. */
+    public static final double ENEMY_MAX_SPEED_Y = 1.2;
+
+    /** Fastest interval (frames) at which an enemy can fire. */
+    public static final int ENEMY_MIN_SHOT_INTERVAL = 70;
+
+    /** Slowest interval (frames) at which an enemy can fire. */
+    public static final int ENEMY_MAX_SHOT_INTERVAL = 160;
+
     /** Energy gained per absorbed bullet. */
     public static final int ENERGY_PER_ABSORPTION = 10;
 
@@ -75,6 +114,15 @@ public class GameModel {
     /** List of active enemy bullets. */
     private final List<Bullet> enemyBullets;
 
+    /** List of active enemies. */
+    private final List<Enemy> enemies;
+
+    /** RNG used to randomize enemy stats. */
+    private final Random rng;
+
+    /** Short-lived visual effects (explosions, absorb flashes). */
+    private final List<Effect> effects;
+
     /** Current game state. */
     private GameState state;
 
@@ -91,6 +139,9 @@ public class GameModel {
         this.player = new Player();
         this.playerBullets = new ArrayList<>();
         this.enemyBullets = new ArrayList<>();
+        this.enemies = new ArrayList<>();
+        this.effects = new ArrayList<>();
+        this.rng = new Random();
         this.state = GameState.PLAYING;
         this.score = 0;
         this.frameCount = 0;
@@ -123,6 +174,24 @@ public class GameModel {
      */
     public List<Bullet> getEnemyBullets() {
         return enemyBullets;
+    }
+
+    /**
+     * Returns the list of active enemies.
+     *
+     * @return enemies
+     */
+    public List<Enemy> getEnemies() {
+        return enemies;
+    }
+
+    /**
+     * Returns the list of active visual effects.
+     *
+     * @return effects
+     */
+    public List<Effect> getEffects() {
+        return effects;
     }
 
     /**
@@ -192,6 +261,7 @@ public class GameModel {
      */
     public void update() {
         frameCount++;
+        tickEffects();
 
         if (state != GameState.PLAYING) {
             return;
@@ -199,9 +269,13 @@ public class GameModel {
 
         updatePlayerBullets();
         updateEnemyBullets();
+        updateEnemies();
         resolveBulletCrossfire();
+        resolvePlayerShots();
         checkCollisions();
+        checkEnemyBodyCollisions();
         cleanupBullets();
+        cleanupEnemies();
 
         if (!player.isAlive()) {
             state = GameState.GAME_OVER;
@@ -284,9 +358,13 @@ public class GameModel {
                     // Same polarity: absorb the bullet
                     player.absorbEnergy(ENERGY_PER_ABSORPTION);
                     score += ABSORB_SCORE;
+                    spawnAbsorbFlash(bullet.getX(), bullet.getY(),
+                            bullet.getPolarity());
                 } else {
                     // Opposite polarity: take damage
                     player.takeDamage();
+                    spawnExplosion(player.getX() + player.getWidth() / 2.0,
+                            player.getY() + player.getHeight() / 2.0, 20);
                 }
                 toRemove.add(bullet);
             }
@@ -333,10 +411,158 @@ public class GameModel {
         enemyBullets.removeIf(b -> b.getY() - b.getRadius() > Player.BOUNDARY_HEIGHT);
     }
 
+    /**
+     * Removes enemies that have drifted fully off the bottom of the field.
+     */
+    private void cleanupEnemies() {
+        enemies.removeIf(e -> e.getY() - e.getRadius() > Player.BOUNDARY_HEIGHT);
+    }
+
+    // --- Enemy Behavior ---
+
+    /**
+     * Moves each enemy, bounces it off the side walls, and lets it fire
+     * an aimed shot at the player whenever its individual cooldown elapses.
+     */
+    private void updateEnemies() {
+        for (Enemy enemy : enemies) {
+            enemy.move();
+            if (enemy.getX() - enemy.getRadius() < 0
+                    || enemy.getX() + enemy.getRadius() > Player.BOUNDARY_WIDTH) {
+                enemy.reverseHorizontal();
+            }
+            enemy.tickShotTimer();
+            if (enemy.canShoot()) {
+                enemy.resetShotTimer();
+                fireAimedShot(enemy);
+            }
+        }
+    }
+
+    /**
+     * Fires a single bullet from the enemy toward the player's center.
+     * The bullet carries the enemy's polarity, so the player can absorb
+     * it by matching polarity or must dodge it otherwise.
+     *
+     * @param enemy the firing enemy
+     */
+    private void fireAimedShot(Enemy enemy) {
+        double targetX = player.getX() + player.getWidth() / 2.0;
+        double targetY = player.getY() + player.getHeight() / 2.0;
+        double dx = targetX - enemy.getX();
+        double dy = targetY - enemy.getY();
+        double dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist == 0) {
+            dx = 0;
+            dy = 1;
+            dist = 1;
+        }
+        double vx = dx / dist * ENEMY_AIM_BULLET_SPEED;
+        double vy = dy / dist * ENEMY_AIM_BULLET_SPEED;
+        enemyBullets.add(new Bullet(enemy.getX(), enemy.getY() + enemy.getRadius(),
+                vx, vy, ENEMY_BULLET_RADIUS, enemy.getPolarity(), false));
+    }
+
+    /**
+     * Resolves player shots hitting enemies. Each hit deals one damage and
+     * consumes the bullet; a destroyed enemy awards {@link #ENEMY_KILL_SCORE}.
+     */
+    private void resolvePlayerShots() {
+        List<Bullet> spentBullets = new ArrayList<>();
+        List<Enemy> destroyed = new ArrayList<>();
+
+        for (Enemy enemy : enemies) {
+            for (Bullet pb : playerBullets) {
+                if (spentBullets.contains(pb)) {
+                    continue;
+                }
+                if (bulletHitsEnemy(pb, enemy)) {
+                    spentBullets.add(pb);
+                    if (enemy.takeDamage()) {
+                        destroyed.add(enemy);
+                        score += ENEMY_KILL_SCORE;
+                        spawnExplosion(enemy.getX(), enemy.getY(),
+                                enemy.getRadius());
+                        break; // enemy is gone; stop testing bullets against it
+                    }
+                }
+            }
+        }
+
+        playerBullets.removeAll(spentBullets);
+        enemies.removeAll(destroyed);
+    }
+
+    /**
+     * Tests whether a player bullet overlaps an enemy's circular body.
+     *
+     * @param bullet the player bullet
+     * @param enemy  the enemy
+     * @return true if the bullet hits the enemy
+     */
+    private static boolean bulletHitsEnemy(Bullet bullet, Enemy enemy) {
+        double dx = bullet.getX() - enemy.getX();
+        double dy = bullet.getY() - enemy.getY();
+        double radii = bullet.getRadius() + enemy.getRadius();
+        return dx * dx + dy * dy <= radii * radii;
+    }
+
+    /**
+     * Handles enemy bodies ramming the player: the player takes damage
+     * and the enemy is destroyed.
+     */
+    private void checkEnemyBodyCollisions() {
+        List<Enemy> toRemove = new ArrayList<>();
+        for (Enemy enemy : enemies) {
+            if (enemyIntersectsPlayer(enemy)) {
+                player.takeDamage();
+                spawnExplosion(enemy.getX(), enemy.getY(), enemy.getRadius());
+                toRemove.add(enemy);
+            }
+        }
+        enemies.removeAll(toRemove);
+    }
+
+    /**
+     * Tests whether an enemy's circular body overlaps the player's rectangle.
+     *
+     * @param enemy the enemy to test
+     * @return true if collision detected
+     */
+    private boolean enemyIntersectsPlayer(Enemy enemy) {
+        double nearestX = clampToRange(enemy.getX(),
+                player.getX(), player.getX() + player.getWidth());
+        double nearestY = clampToRange(enemy.getY(),
+                player.getY(), player.getY() + player.getHeight());
+        double dx = enemy.getX() - nearestX;
+        double dy = enemy.getY() - nearestY;
+        return dx * dx + dy * dy <= (double) enemy.getRadius() * enemy.getRadius();
+    }
+
     // --- Enemy Spawning ---
 
     /**
-     * Spawns an enemy bullet at the given position with the given polarity.
+     * Spawns a new enemy at the top of the field with randomized stats:
+     * size, health, drift and descent speed, polarity, and fire rate.
+     */
+    public void spawnEnemy() {
+        int radius = randomInt(ENEMY_MIN_RADIUS, ENEMY_MAX_RADIUS);
+        Polarity polarity = rng.nextBoolean() ? Polarity.CYAN : Polarity.MAGENTA;
+        int health = randomInt(ENEMY_MIN_HEALTH, ENEMY_MAX_HEALTH);
+        double vx = randomDouble(ENEMY_MIN_SPEED_X, ENEMY_MAX_SPEED_X);
+        if (rng.nextBoolean()) {
+            vx = -vx;
+        }
+        double vy = randomDouble(ENEMY_MIN_SPEED_Y, ENEMY_MAX_SPEED_Y);
+        int shotInterval = randomInt(ENEMY_MIN_SHOT_INTERVAL, ENEMY_MAX_SHOT_INTERVAL);
+        int x = radius + rng.nextInt(Math.max(1, Player.BOUNDARY_WIDTH - 2 * radius));
+        enemies.add(new Enemy(x, -radius, radius, polarity, health, vx, vy,
+                shotInterval));
+    }
+
+    /**
+     * Spawns an enemy bullet at the given position with the given polarity,
+     * falling straight down at {@link #ENEMY_BULLET_SPEED}.
      * Intended to be called by the game controller or enemy AI.
      *
      * @param x        the x spawn position (center)
@@ -346,6 +572,28 @@ public class GameModel {
     public void spawnEnemyBullet(int x, int y, Polarity polarity) {
         enemyBullets.add(new Bullet(x, y, 0, ENEMY_BULLET_SPEED,
                 ENEMY_BULLET_RADIUS, polarity, false));
+    }
+
+    /**
+     * Returns a uniformly distributed random integer in {@code [min, max]}.
+     *
+     * @param min the inclusive lower bound
+     * @param max the inclusive upper bound
+     * @return a random value in range
+     */
+    private int randomInt(int min, int max) {
+        return min + rng.nextInt(max - min + 1);
+    }
+
+    /**
+     * Returns a uniformly distributed random double in {@code [min, max)}.
+     *
+     * @param min the inclusive lower bound
+     * @param max the exclusive upper bound
+     * @return a random value in range
+     */
+    private double randomDouble(double min, double max) {
+        return min + rng.nextDouble() * (max - min);
     }
 
     // --- Game Control ---
@@ -371,9 +619,323 @@ public class GameModel {
         player.setAbsorbedEnergy(0);
         playerBullets.clear();
         enemyBullets.clear();
+        enemies.clear();
+        effects.clear();
         state = GameState.PLAYING;
         score = 0;
         frameCount = 0;
+    }
+
+    // --- Visual Effects ---
+
+    /**
+     * Queues a fading explosion at the given position.
+     *
+     * @param x      the center x position
+     * @param y      the center y position
+     * @param radius the blast radius (controls the sprite size)
+     */
+    public void spawnExplosion(double x, double y, int radius) {
+        effects.add(new Effect(x, y, radius, 30, EffectKind.EXPLOSION, null));
+    }
+
+    /**
+     * Queues a brief polarity-colored flash where a bullet was absorbed.
+     *
+     * @param x        the center x position
+     * @param y        the center y position
+     * @param polarity the polarity of the absorbed bullet
+     */
+    public void spawnAbsorbFlash(double x, double y, Polarity polarity) {
+        effects.add(new Effect(x, y, 14, 18, EffectKind.ABSORB, polarity));
+    }
+
+    /**
+     * Ages all active effects by one tick and removes expired ones.
+     */
+    private void tickEffects() {
+        for (Effect effect : effects) {
+            effect.age++;
+        }
+        effects.removeIf(e -> e.age >= e.duration);
+    }
+
+    // ========================================================================
+    // Inner class: Effect
+    // ========================================================================
+
+    /** The kinds of short-lived visual effects the model can emit. */
+    public enum EffectKind {
+        /** A fading explosion burst. */
+        EXPLOSION,
+        /** A polarity-colored absorb flash. */
+        ABSORB
+    }
+
+    /**
+     * A short-lived, purely visual effect emitted by the model when
+     * something notable happens (enemy destroyed, bullet absorbed, hit
+     * taken). The renderer reads these to draw sprites/animations; the
+     * effect itself carries no gameplay meaning. This is a pure-Java
+     * class with no AWT/Swing dependencies.
+     */
+    public static class Effect {
+
+        /** The center x position of the effect. */
+        private final double x;
+
+        /** The center y position of the effect. */
+        private final double y;
+
+        /** The nominal blast radius in pixels. */
+        private final int radius;
+
+        /** Frames elapsed since the effect started. */
+        private int age;
+
+        /** Total lifetime of the effect in frames. */
+        private final int duration;
+
+        /** What kind of effect this is. */
+        private final EffectKind kind;
+
+        /** The polarity associated with the effect, or {@code null}. */
+        private final Polarity polarity;
+
+        /**
+         * Creates a new visual effect.
+         *
+         * @param x        the center x position
+         * @param y        the center y position
+         * @param radius   the nominal blast radius
+         * @param duration lifetime in frames
+         * @param kind     the effect kind
+         * @param polarity the associated polarity (may be {@code null})
+         */
+        public Effect(double x, double y, int radius, int duration,
+                      EffectKind kind, Polarity polarity) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.duration = duration;
+            this.kind = kind;
+            this.polarity = polarity;
+            this.age = 0;
+        }
+
+        /** @return the center x position */
+        public double getX() {
+            return x;
+        }
+
+        /** @return the center y position */
+        public double getY() {
+            return y;
+        }
+
+        /** @return the nominal blast radius */
+        public int getRadius() {
+            return radius;
+        }
+
+        /** @return frames elapsed since the effect started */
+        public int getAge() {
+            return age;
+        }
+
+        /** @return the total lifetime in frames */
+        public int getDuration() {
+            return duration;
+        }
+
+        /** @return how far through its life the effect is, in {@code [0, 1]} */
+        public double getProgress() {
+            return Math.min(1.0, (double) age / duration);
+        }
+
+        /** @return the effect kind */
+        public EffectKind getKind() {
+            return kind;
+        }
+
+        /** @return the associated polarity, or {@code null} */
+        public Polarity getPolarity() {
+            return polarity;
+        }
+    }
+
+    // ========================================================================
+    // Inner class: Enemy
+    // ========================================================================
+
+    /**
+     * Represents an enemy ship in the game. Enemies descend from the top
+     * of the field, drift sideways (bouncing off the walls), and fire aimed
+     * shots at the player. Each enemy is spawned with randomized size,
+     * health, speed, polarity, and fire rate. Like {@link Bullet}, the
+     * {@code (x, y)} coordinates refer to the center of the enemy's
+     * circular body. This is a pure-Java class with no AWT/Swing
+     * dependencies.
+     */
+    public static class Enemy {
+
+        /** The x-coordinate of the enemy's center. */
+        private double x;
+
+        /** The y-coordinate of the enemy's center. */
+        private double y;
+
+        /** The horizontal velocity in pixels per update. */
+        private double vx;
+
+        /** The downward velocity in pixels per update. */
+        private final double vy;
+
+        /** The radius of the enemy's circular body. */
+        private final int radius;
+
+        /** The polarity of the enemy (and of the bullets it fires). */
+        private final Polarity polarity;
+
+        /** Remaining hit points. */
+        private int health;
+
+        /** Maximum hit points (for health bar rendering). */
+        private final int maxHealth;
+
+        /** Frames between shots for this enemy. */
+        private final int shotInterval;
+
+        /** Countdown to the next shot. */
+        private int shotTimer;
+
+        /**
+         * Creates a new enemy.
+         *
+         * @param x            the initial center x position
+         * @param y            the initial center y position
+         * @param radius       the body radius
+         * @param polarity     the enemy polarity
+         * @param health       the starting hit points
+         * @param vx           the horizontal velocity
+         * @param vy           the downward velocity
+         * @param shotInterval frames between shots
+         */
+        public Enemy(double x, double y, int radius, Polarity polarity,
+                     int health, double vx, double vy, int shotInterval) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.polarity = polarity;
+            this.health = health;
+            this.maxHealth = health;
+            this.vx = vx;
+            this.vy = vy;
+            this.shotInterval = shotInterval;
+            this.shotTimer = shotInterval / 2;
+        }
+
+        /**
+         * Advances the enemy by one tick.
+         */
+        public void move() {
+            x += vx;
+            y += vy;
+        }
+
+        /**
+         * Flips the horizontal velocity so the enemy bounces off a wall.
+         */
+        public void reverseHorizontal() {
+            vx = -vx;
+        }
+
+        /**
+         * Counts the shot cooldown down by one tick.
+         */
+        public void tickShotTimer() {
+            shotTimer--;
+        }
+
+        /**
+         * Returns whether the enemy is ready to fire again.
+         *
+         * @return true when its cooldown has elapsed
+         */
+        public boolean canShoot() {
+            return shotTimer <= 0;
+        }
+
+        /**
+         * Restarts the shot countdown after firing.
+         */
+        public void resetShotTimer() {
+            shotTimer = shotInterval;
+        }
+
+        /**
+         * Applies one point of damage.
+         *
+         * @return true if this damage destroyed the enemy
+         */
+        public boolean takeDamage() {
+            health--;
+            return health <= 0;
+        }
+
+        /**
+         * Returns the x-coordinate of the center.
+         *
+         * @return center x position
+         */
+        public double getX() {
+            return x;
+        }
+
+        /**
+         * Returns the y-coordinate of the center.
+         *
+         * @return center y position
+         */
+        public double getY() {
+            return y;
+        }
+
+        /**
+         * Returns the body radius.
+         *
+         * @return enemy radius
+         */
+        public int getRadius() {
+            return radius;
+        }
+
+        /**
+         * Returns the enemy's polarity.
+         *
+         * @return enemy polarity
+         */
+        public Polarity getPolarity() {
+            return polarity;
+        }
+
+        /**
+         * Returns the remaining hit points.
+         *
+         * @return current health
+         */
+        public int getHealth() {
+            return health;
+        }
+
+        /**
+         * Returns the maximum hit points.
+         *
+         * @return max health
+         */
+        public int getMaxHealth() {
+            return maxHealth;
+        }
     }
 
     // ========================================================================

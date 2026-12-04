@@ -1,10 +1,14 @@
+import java.awt.AlphaComposite;
 import java.awt.Color;
+import java.awt.Composite;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.KeyEvent;
+import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
 import java.util.Random;
 
 /**
@@ -13,7 +17,9 @@ import java.util.Random;
  * <p>Extends {@link GamePanel} and drives a {@link GameModel}, implementing
  * a simple screen state machine: main menu, controls screen, gameplay,
  * and game over. The GameModel itself is pure Java; this class is the
- * bridge between Swing input/rendering and the game logic.</p>
+ * bridge between Swing input/rendering and the game logic. Rendering
+ * uses the pixel-art images from the {@code assets/} folder, loaded and
+ * cached through {@link Assets}.</p>
  *
  * <p>Controls:</p>
  * <ul>
@@ -26,7 +32,7 @@ import java.util.Random;
  * </ul>
  *
  * @author Purdue CS
- * @version December 3, 2026
+ * @version December 4, 2026
  */
 public class PolarityGamePanel extends GamePanel {
 
@@ -67,11 +73,20 @@ public class PolarityGamePanel extends GamePanel {
     /** Index of the highlighted menu option. */
     private int menuSelection;
 
-    /** RNG used for enemy bullet spawning. */
+    /** RNG used for spawn jitter. */
     private final Random rng;
 
     /** Frame counter driving the enemy spawn cadence. */
     private int spawnTimer;
+
+    /** Scroll distance (in pixels) driving the parallax star layers. */
+    private double scroll;
+
+    /** Maximum enemies allowed on screen at once (grows over time). */
+    private static final int MIN_MAX_ENEMIES = 3;
+
+    /** Upper bound for concurrent enemies as difficulty ramps up. */
+    private static final int MAX_MAX_ENEMIES = 8;
 
     /**
      * Creates the polarity game panel, initializing the model and
@@ -84,6 +99,22 @@ public class PolarityGamePanel extends GamePanel {
         this.menuSelection = 0;
         this.rng = new Random();
         this.spawnTimer = 0;
+        this.scroll = 0;
+
+        // Pre-warm the asset cache so the first frame has no hitches.
+        Assets.get("background.png");
+        Assets.get("background_stars.png");
+        Assets.get("stars.png");
+        Assets.get("ship_1.png");
+        Assets.get("ship_2.png");
+        Assets.get("ship_3.png");
+        Assets.get("laser.png");
+        Assets.get("flare.png");
+        Assets.get("explosion.png");
+        Assets.get("meteor.png");
+        Assets.get("flaming_meteor.png");
+        Assets.get("powerup_icon.png");
+        Assets.get("score.png");
 
         // Override the base 800x600 default with a vertical playfield.
         setPreferredSize(new Dimension(PLAY_WIDTH, PLAY_HEIGHT));
@@ -92,12 +123,15 @@ public class PolarityGamePanel extends GamePanel {
     // ==================== Game loop integration ====================
 
     /**
-     * Per-frame update. Handles continuous movement and firing input
-     * via polled keys, advances the model, and spawns enemy fire
-     * while gameplay is active.
+     * Per-frame update. Advances the parallax background on every screen,
+     * and while gameplay is active handles continuous movement/firing
+     * input via polled keys, advances the model, and spawns enemies.
      */
     @Override
     protected void update() {
+        // Background scrolls everywhere, including the menus.
+        scroll += 1.0;
+
         if (screen == Screen.GAME
                 && model.getState() == GameModel.GameState.PLAYING) {
 
@@ -127,24 +161,28 @@ public class PolarityGamePanel extends GamePanel {
             }
 
             model.update();
-            maybeSpawnEnemyFire();
+            maybeSpawnEnemies();
+        } else {
+            model.update(); // ages visual effects even when not playing
         }
     }
 
     /**
-     * Spawns enemy bullets at an interval that slowly tightens over time.
-     * Each volley drops a single bullet at a random horizontal position
-     * with a random polarity, so the pattern is unpredictable rather
-     * than a fixed cluster.
+     * Spawns enemies at an interval that slowly tightens over time, up
+     * to a concurrent cap that also grows as the run continues. Each
+     * enemy is randomized by the model (size, health, speed, polarity,
+     * fire rate) and fights back with aimed shots.
      */
-    private void maybeSpawnEnemyFire() {
+    private void maybeSpawnEnemies() {
         spawnTimer++;
-        // Start at every 45 frames, speed up to a floor of 15 frames.
-        int interval = Math.max(15, 45 - (spawnTimer / 600));
-        if (spawnTimer % interval == 0) {
-            int x = rng.nextInt(PLAY_WIDTH);
-            Polarity p = rng.nextBoolean() ? Polarity.CYAN : Polarity.MAGENTA;
-            model.spawnEnemyBullet(x, -10, p);
+        // Start at every 120 frames, tightening to a floor of 45 frames.
+        int interval = Math.max(45, 120 - (spawnTimer / 300));
+        // Difficulty ramp: allow more enemies on screen as time passes.
+        int maxEnemies = Math.min(MAX_MAX_ENEMIES,
+                MIN_MAX_ENEMIES + (spawnTimer / 1800));
+        if (spawnTimer % interval == 0
+                && model.getEnemies().size() < maxEnemies) {
+            model.spawnEnemy();
         }
     }
 
@@ -161,6 +199,10 @@ public class PolarityGamePanel extends GamePanel {
         Graphics2D g2d = (Graphics2D) g;
         g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
                 RenderingHints.VALUE_ANTIALIAS_ON);
+        g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+
+        drawBackground(g2d);
 
         switch (screen) {
             case MENU:
@@ -178,7 +220,44 @@ public class PolarityGamePanel extends GamePanel {
     }
 
     /**
-     * Draws the main menu: title and selectable options.
+     * Draws the three-layer parallax space background: a deep nebula
+     * tile, a slow dim star layer, and a fast bright star layer.
+     *
+     * @param g2d the graphics context
+     */
+    private void drawBackground(Graphics2D g2d) {
+        drawTiled(g2d, Assets.get("background.png"), 0.15, 0.85f);
+        drawTiled(g2d, Assets.get("background_stars.png"), 0.45, 0.9f);
+        drawTiled(g2d, Assets.get("stars.png"), 1.0, 0.9f);
+    }
+
+    /**
+     * Tiles a background image across the playfield, scrolled downward
+     * at the given parallax speed and blended at the given alpha.
+     *
+     * @param g2d   the graphics context
+     * @param img   the tile image
+     * @param speed parallax scroll multiplier
+     * @param alpha opacity in {@code [0, 1]}
+     */
+    private void drawTiled(Graphics2D g2d, BufferedImage img,
+                           double speed, float alpha) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+        int offY = (int) (scroll * speed) % h;
+        Composite old = g2d.getComposite();
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, alpha));
+        for (int ty = -offY; ty < PLAY_HEIGHT; ty += h) {
+            for (int tx = 0; tx < PLAY_WIDTH; tx += w) {
+                g2d.drawImage(img, tx, ty, null);
+            }
+        }
+        g2d.setComposite(old);
+    }
+
+    /**
+     * Draws the main menu: title, showcase ship, and selectable options.
      *
      * @param g2d the graphics context
      */
@@ -189,30 +268,42 @@ public class PolarityGamePanel extends GamePanel {
         g2d.setFont(new Font("Monospaced", Font.BOLD, 52));
         String title = "POLARITY";
         int titleWidth = g2d.getFontMetrics().stringWidth(title);
-        g2d.setColor(CYAN_COLOR);
-        g2d.drawString(title, cx - titleWidth / 2, 220);
-        // Magenta shadow offset for a chromatic aberration look.
         g2d.setColor(new Color(MAGENTA_COLOR.getRed(),
                 MAGENTA_COLOR.getGreen(), MAGENTA_COLOR.getBlue(), 110));
         g2d.drawString(title, cx - titleWidth / 2 + 3, 223);
+        g2d.setColor(CYAN_COLOR);
+        g2d.drawString(title, cx - titleWidth / 2, 220);
 
         g2d.setFont(new Font("Monospaced", Font.PLAIN, 16));
         g2d.setColor(UI_TEXT_COLOR);
         String subtitle = "SHOOT!  DODGE!  GET HIT!";
         int subWidth = g2d.getFontMetrics().stringWidth(subtitle);
-        g2d.drawString(subtitle, cx - subWidth / 2, 260);
+        g2d.drawString(subtitle, cx - subWidth / 2, 258);
+
+        // Showcase ship with a pulsing engine-glow flare behind it.
+        BufferedImage ship = Assets.get("ship_2.png");
+        BufferedImage glow = Assets.tintedScaled("flare.png", CYAN_COLOR,
+                0.65f, 140, 140);
+        double pulse = 0.55 + 0.2 * Math.sin(scroll * 0.06);
+        Composite old = g2d.getComposite();
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, (float) pulse));
+        g2d.drawImage(glow, cx - 70, 306, null);
+        g2d.setComposite(old);
+        g2d.drawImage(ship, cx - 32, 282, 64, 64, null);
 
         // Menu options with cursor.
         g2d.setFont(new Font("Monospaced", Font.BOLD, 26));
         for (int i = 0; i < MENU_OPTIONS.length; i++) {
-            int y = 380 + i * 50;
+            int y = 430 + i * 50;
             String option = MENU_OPTIONS[i];
             int optionWidth = g2d.getFontMetrics().stringWidth(option);
             int x = cx - optionWidth / 2;
 
             if (i == menuSelection) {
                 g2d.setColor(CYAN_COLOR);
-                g2d.drawString("> " + option + " <", cx - (optionWidth + 60) / 2, y);
+                g2d.drawString("> " + option + " <",
+                        cx - (optionWidth + 60) / 2, y);
             } else {
                 g2d.setColor(UI_TEXT_COLOR);
                 g2d.drawString(option, x, y);
@@ -249,10 +340,13 @@ public class PolarityGamePanel extends GamePanel {
             "R            Restart (game over)",
             "",
             "Same-color bullets are ABSORBED.",
-            "Opposite-color bullets deal DAMAGE."
+            "Opposite-color bullets deal DAMAGE.",
+            "",
+            "Enemies have HEALTH bars.",
+            "They shoot back - destroy them first!"
         };
         g2d.setFont(new Font("Monospaced", Font.PLAIN, 18));
-        int y = 220;
+        int y = 200;
         for (String line : lines) {
             int lineWidth = g2d.getFontMetrics().stringWidth(line);
             if (line.contains("ABSORBED")) {
@@ -266,6 +360,16 @@ public class PolarityGamePanel extends GamePanel {
             y += 38;
         }
 
+        // Legend: cyan and magenta enemy meteors with matching flares.
+        g2d.drawImage(Assets.tintedScaled("meteor.png", CYAN_COLOR,
+                0.45f, 28, 28), cx - 130, y + 6, null);
+        g2d.drawImage(Assets.tintedScaled("flare.png", CYAN_COLOR,
+                0.9f, 14, 14), cx - 60, y + 13, null);
+        g2d.drawImage(Assets.tintedScaled("flaming_meteor.png",
+                MAGENTA_COLOR, 0.45f, 28, 28), cx + 60, y + 6, null);
+        g2d.drawImage(Assets.tintedScaled("flare.png", MAGENTA_COLOR,
+                0.9f, 14, 14), cx + 120, y + 13, null);
+
         g2d.setFont(new Font("Monospaced", Font.PLAIN, 14));
         g2d.setColor(new Color(150, 150, 160));
         String back = "Press ENTER or ESCAPE to go back";
@@ -274,49 +378,123 @@ public class PolarityGamePanel extends GamePanel {
     }
 
     /**
-     * Draws the gameplay: player ship, bullets, and overlays.
+     * Draws the gameplay: enemies, bullets, the player ship, and
+     * transient explosion/absorb effects.
      *
      * @param g2d the graphics context
      */
     private void drawGame(Graphics2D g2d) {
         Player p = model.getPlayer();
-        Color playerColor = (p.getActivePolarity() == Polarity.CYAN)
-                ? CYAN_COLOR : MAGENTA_COLOR;
 
-        // Player bullets (drawn as filled circles centered at x, y).
+        // Enemies: rotating polarity meteors with health bars.
+        for (GameModel.Enemy e : model.getEnemies()) {
+            int ecx = (int) Math.round(e.getX());
+            int ecy = (int) Math.round(e.getY());
+            int er = e.getRadius();
+            boolean cyan = e.getPolarity() == Polarity.CYAN;
+
+            String sprite = cyan ? "meteor.png" : "flaming_meteor.png";
+            BufferedImage img = Assets.tintedScaled(sprite,
+                    cyan ? CYAN_COLOR : MAGENTA_COLOR, 0.45f, 56, 56);
+
+            // Slow tumble, phase-shifted per enemy so they don't sync.
+            double angle = 0.04 * scroll + e.getX() * 0.1;
+            AffineTransform old = g2d.getTransform();
+            g2d.rotate(angle, ecx, ecy);
+            g2d.drawImage(img, ecx - er, ecy - er, 2 * er, 2 * er, null);
+            g2d.setTransform(old);
+
+            // Health bar above the enemy.
+            int hbWidth = er * 2;
+            int hbHeight = 4;
+            int hbX = ecx - er;
+            int hbY = ecy - er - 10;
+            g2d.setColor(new Color(0, 0, 0, 140));
+            g2d.fillRect(hbX - 1, hbY - 1, hbWidth + 2, hbHeight + 2);
+            double hpFrac = (double) e.getHealth() / e.getMaxHealth();
+            g2d.setColor(new Color(60, 60, 70));
+            g2d.fillRect(hbX, hbY, hbWidth, hbHeight);
+            int filledHp = (int) Math.round(hpFrac * hbWidth);
+            g2d.setColor(hpFrac > 0.5 ? new Color(80, 255, 120)
+                    : (hpFrac > 0.25 ? new Color(255, 210, 80)
+                            : new Color(255, 90, 90)));
+            g2d.fillRect(hbX, hbY, filledHp, hbHeight);
+        }
+
+        // Player bullets: polarity-tinted laser bolts.
+        BufferedImage laserCyan =
+                Assets.tinted("laser.png", CYAN_COLOR, 0.7f);
+        BufferedImage laserMagenta =
+                Assets.tinted("laser.png", MAGENTA_COLOR, 0.7f);
         for (GameModel.Bullet b : model.getPlayerBullets()) {
-            int cx = (int) b.getX();
-            int cy = (int) b.getY();
-            int r = b.getRadius();
-            g2d.setColor((b.getPolarity() == Polarity.CYAN)
-                    ? CYAN_COLOR : MAGENTA_COLOR);
-            g2d.fillOval(cx - r, cy - r, 2 * r, 2 * r);
+            int cx = (int) Math.round(b.getX());
+            int cy = (int) Math.round(b.getY());
+            BufferedImage img = (b.getPolarity() == Polarity.CYAN)
+                    ? laserCyan : laserMagenta;
+            g2d.drawImage(img, cx - img.getWidth() / 2,
+                    cy - img.getHeight() / 2, 10, 16, null);
         }
 
-        // Enemy bullets (drawn as small diamonds centered at x, y).
+        // Enemy bullets: glowing polarity flares.
+        BufferedImage flareCyan =
+                Assets.tintedScaled("flare.png", CYAN_COLOR, 0.85f, 16, 16);
+        BufferedImage flareMagenta =
+                Assets.tintedScaled("flare.png", MAGENTA_COLOR, 0.85f, 16, 16);
         for (GameModel.Bullet b : model.getEnemyBullets()) {
-            int cx = (int) b.getX();
-            int cy = (int) b.getY();
-            int r = b.getRadius();
-            g2d.setColor((b.getPolarity() == Polarity.CYAN)
-                    ? CYAN_COLOR : MAGENTA_COLOR);
-            int[] xs = {cx, cx + r, cx, cx - r};
-            int[] ys = {cy - r, cy, cy + r, cy};
-            g2d.fillPolygon(xs, ys, 4);
+            int cx = (int) Math.round(b.getX());
+            int cy = (int) Math.round(b.getY());
+            int d = (b.getPolarity() == Polarity.CYAN) ? 0 : 1;
+            BufferedImage img = (d == 0) ? flareCyan : flareMagenta;
+            g2d.drawImage(img, cx - 8, cy - 8, null);
         }
 
-        // Player ship: a triangle "dart" pointing up.
+        // Transient visual effects (explosions and absorb flashes).
+        BufferedImage explosion = Assets.get("explosion.png");
+        for (GameModel.Effect e : model.getEffects()) {
+            double t = e.getProgress();
+            Composite old = g2d.getComposite();
+            if (e.getKind() == GameModel.EffectKind.EXPLOSION) {
+                int size = (int) (e.getRadius() * 2.2 * (0.9 + t * 0.8));
+                g2d.setComposite(AlphaComposite.getInstance(
+                        AlphaComposite.SRC_OVER, (float) (1.0 - t)));
+                g2d.drawImage(explosion,
+                        (int) Math.round(e.getX()) - size / 2,
+                        (int) Math.round(e.getY()) - size / 2,
+                        size, size, null);
+            } else {
+                Color tint = polarityColor(e.getPolarity());
+                int size = (int) (e.getRadius() * (0.8 + t * 1.4));
+                BufferedImage flash = Assets.tintedScaled("flare.png",
+                        tint, 0.9f, 32, 32);
+                g2d.setComposite(AlphaComposite.getInstance(
+                        AlphaComposite.SRC_OVER, (float) (0.9 - t * 0.9)));
+                g2d.drawImage(flash,
+                        (int) Math.round(e.getX()) - size / 2,
+                        (int) Math.round(e.getY()) - size / 2,
+                        size, size, null);
+            }
+            g2d.setComposite(old);
+        }
+
+        // Player ship: the dart sprite tinted by active polarity,
+        // with a flickering engine flare beneath it.
+        Color playerColor = polarityColor(p.getActivePolarity());
+        BufferedImage ship = Assets.tinted("ship_2.png", playerColor, 0.5f);
         int px = p.getX();
         int py = p.getY();
         int pw = p.getWidth();
         int ph = p.getHeight();
-        g2d.setColor(playerColor);
-        int[] shipX = {px + pw / 2, px + pw, px + pw / 2, px};
-        int[] shipY = {py, py + ph, py + ph * 3 / 4, py + ph};
-        g2d.fillPolygon(shipX, shipY, 4);
-        // Cockpit core.
-        g2d.setColor(UI_TEXT_COLOR);
-        g2d.fillOval(px + pw / 2 - 3, py + ph / 2 - 3, 6, 6);
+
+        BufferedImage engine = Assets.tintedScaled("flare.png",
+                playerColor, 0.8f, 12, 12);
+        double flicker = 0.5 + 0.3 * Math.sin(scroll * 0.7);
+        Composite old = g2d.getComposite();
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, (float) flicker));
+        g2d.drawImage(engine, px + pw / 2 - 6, py + ph - 4, null);
+        g2d.setComposite(old);
+
+        g2d.drawImage(ship, px, py, pw, ph, null);
 
         // Pause / game over overlays.
         if (model.getState() == GameModel.GameState.PAUSED) {
@@ -325,6 +503,22 @@ public class PolarityGamePanel extends GamePanel {
             drawOverlay(g2d, "GAME OVER",
                     "Press R to restart, ESC for menu");
         }
+    }
+
+    /**
+     * Returns the render color for a polarity.
+     *
+     * @param polarity the polarity (may be {@code null})
+     * @return the matching color, defaulting to white
+     */
+    private static Color polarityColor(Polarity polarity) {
+        if (polarity == Polarity.CYAN) {
+            return CYAN_COLOR;
+        }
+        if (polarity == Polarity.MAGENTA) {
+            return MAGENTA_COLOR;
+        }
+        return UI_TEXT_COLOR;
     }
 
     /**
@@ -350,56 +544,85 @@ public class PolarityGamePanel extends GamePanel {
     }
 
     /**
-     * Draws the HUD: score, lives, and the absorbed energy meter.
+     * Draws the HUD: a framed score panel, ship-icon lives, the
+     * absorbed energy meter, and the current polarity indicator.
      *
      * @param g2d the graphics context
      */
     private void drawHud(Graphics2D g2d) {
         Player p = model.getPlayer();
 
-        // Score (top right).
+        // Score panel (top right): the score.png frame behind the number.
+        BufferedImage frame = Assets.get("score.png");
+        String scoreText = String.valueOf(model.getScore());
         g2d.setFont(new Font("Monospaced", Font.BOLD, 16));
+        int textWidth = g2d.getFontMetrics().stringWidth(scoreText);
+        int frameW = Math.max(64, textWidth + 34);
+        int frameX = PLAY_WIDTH - frameW - 8;
+        int frameY = 8;
+        g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2d.drawImage(frame, frameX, frameY, frameW, 26, null);
+        g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
         g2d.setColor(UI_TEXT_COLOR);
-        String scoreText = "SCORE " + model.getScore();
-        int scoreWidth = g2d.getFontMetrics().stringWidth(scoreText);
-        g2d.drawString(scoreText, PLAY_WIDTH - scoreWidth - 10, 24);
+        g2d.drawString(scoreText,
+                frameX + (frameW - textWidth) / 2, frameY + 18);
 
         // Lives as ship icons (top left, after the FPS line at y=16).
-        g2d.drawString("LIVES", 10, 52);
+        BufferedImage lifeShip = Assets.get("ship_1.png");
         for (int i = 0; i < p.getLives(); i++) {
-            int ix = 70 + i * 22;
-            int iy = 40;
-            g2d.setColor((p.getActivePolarity() == Polarity.CYAN)
-                    ? CYAN_COLOR : MAGENTA_COLOR);
-            int[] xs = {ix + 7, ix + 14, ix + 7, ix};
-            int[] ys = {iy, iy + 12, iy + 9, iy + 12};
-            g2d.fillPolygon(xs, ys, 4);
+            int ix = 12 + i * 20;
+            int iy = 34;
+            g2d.drawImage(lifeShip, ix, iy, 16, 16, null);
         }
 
-        // Energy meter (bottom).
-        int barWidth = PLAY_WIDTH - 20;
+        // Energy meter (bottom) with a powerup icon label.
+        BufferedImage powerIcon = Assets.get("powerup_icon.png");
+        int iconSize = 16;
+        int barWidth = PLAY_WIDTH - 20 - iconSize - 6;
         int barHeight = 12;
-        int barX = 10;
+        int barX = 10 + iconSize + 6;
         int barY = PLAY_HEIGHT - 26;
+        g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2d.drawImage(powerIcon, 10, barY - 2, iconSize, iconSize, null);
+        g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+
+        g2d.setColor(new Color(0, 0, 0, 140));
+        g2d.fillRect(barX - 1, barY - 1, barWidth + 2, barHeight + 2);
         g2d.setColor(new Color(60, 60, 70));
         g2d.fillRect(barX, barY, barWidth, barHeight);
         int filled = (int) ((double) p.getAbsorbedEnergy()
                 / Player.MAX_ABSORBED_ENERGY * barWidth);
-        g2d.setColor(CYAN_COLOR);
-        g2d.fillRect(barX, barY, filled, barHeight);
-        g2d.setColor(UI_TEXT_COLOR);
-        g2d.drawRect(barX, barY, barWidth, barHeight);
-        g2d.setFont(new Font("Monospaced", Font.PLAIN, 12));
-        g2d.drawString("ENERGY " + p.getAbsorbedEnergy()
-                + "/" + Player.MAX_ABSORBED_ENERGY, barX, barY - 5);
+        BufferedImage energyFill = Assets.tintedScaled("flare.png",
+                CYAN_COLOR, 0.75f, 16, 16);
+        g2d.drawImage(energyFill, barX, barY,
+                Math.max(0, filled), barHeight, null);
 
-        // Current polarity indicator.
+        g2d.setFont(new Font("Monospaced", Font.BOLD, 12));
+        g2d.setColor(UI_TEXT_COLOR);
+        g2d.drawString("ENERGY " + p.getAbsorbedEnergy()
+                + "/" + Player.MAX_ABSORBED_ENERGY, barX + 2, barY - 5);
+
+        // Current polarity indicator with a glowing orb.
+        Color polColor = polarityColor(p.getActivePolarity());
         String pol = "POLARITY: " + p.getActivePolarity();
-        g2d.setColor((p.getActivePolarity() == Polarity.CYAN)
-                ? CYAN_COLOR : MAGENTA_COLOR);
         g2d.setFont(new Font("Monospaced", Font.BOLD, 14));
-        g2d.drawString(pol, PLAY_WIDTH / 2
-                - g2d.getFontMetrics().stringWidth(pol) / 2, PLAY_HEIGHT - 40);
+        int polWidth = g2d.getFontMetrics().stringWidth(pol);
+        int polX = PLAY_WIDTH / 2 - (polWidth + 22) / 2;
+        int polY = PLAY_HEIGHT - 44;
+        BufferedImage orb = Assets.tintedScaled("flare.png",
+                polColor, 0.85f, 16, 16);
+        double orbPulse = 0.6 + 0.25 * Math.sin(scroll * 0.15);
+        Composite orbOld = g2d.getComposite();
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, (float) orbPulse));
+        g2d.drawImage(orb, polX, polY - 12, null);
+        g2d.setComposite(orbOld);
+        g2d.setColor(polColor);
+        g2d.drawString(pol, polX + 22, polY);
     }
 
     // ==================== Input ====================
