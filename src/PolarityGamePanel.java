@@ -280,8 +280,11 @@ public class PolarityGamePanel extends GamePanel {
         int subWidth = g2d.getFontMetrics().stringWidth(subtitle);
         g2d.drawString(subtitle, cx - subWidth / 2, 258);
 
-        // Showcase ship with a pulsing engine-glow flare behind it.
-        BufferedImage ship = Assets.get("ship_2.png");
+        // Showcase: cycle through the three ship sprites with a pulsing
+        // engine-glow flare behind the active one.
+        String[] showcase = {"ship_1.png", "ship_2.png", "ship_3.png"};
+        BufferedImage ship = Assets.get(
+                showcase[(int) (scroll / 90) % showcase.length]);
         BufferedImage glow = Assets.tintedScaled("flare.png", CYAN_COLOR,
                 0.65f, 140, 140);
         double pulse = 0.55 + 0.2 * Math.sin(scroll * 0.06);
@@ -393,16 +396,39 @@ public class PolarityGamePanel extends GamePanel {
             int er = e.getRadius();
             boolean cyan = e.getPolarity() == Polarity.CYAN;
 
+            Color enemyColor = cyan ? CYAN_COLOR : MAGENTA_COLOR;
             String sprite = cyan ? "meteor.png" : "flaming_meteor.png";
             BufferedImage img = Assets.tintedScaled(sprite,
-                    cyan ? CYAN_COLOR : MAGENTA_COLOR, 0.45f, 56, 56);
+                    enemyColor, 0.6f, 56, 56);
+
+            // The meteor art is dark, so it gets a soft polarity halo
+            // behind it and an additive core glow on top, making the
+            // rocky texture read as an energized asteroid.
+            BufferedImage glow = Assets.tintedScaled("flare.png",
+                    enemyColor, 0.9f, 48, 48);
+            Composite old = g2d.getComposite();
+            double haloPulse = 0.6 + 0.25 * Math.sin(scroll * 0.1 + e.getY());
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, (float) haloPulse));
+            int haloSize = er * 3;
+            g2d.drawImage(glow, ecx - haloSize / 2, ecy - haloSize / 2,
+                    haloSize, haloSize, null);
+            g2d.setComposite(old);
 
             // Slow tumble, phase-shifted per enemy so they don't sync.
             double angle = 0.04 * scroll + e.getX() * 0.1;
-            AffineTransform old = g2d.getTransform();
+            AffineTransform xform = g2d.getTransform();
             g2d.rotate(angle, ecx, ecy);
             g2d.drawImage(img, ecx - er, ecy - er, 2 * er, 2 * er, null);
-            g2d.setTransform(old);
+            g2d.setTransform(xform);
+
+            // Bright energized core over the rock center.
+            int coreSize = (int) (er * 1.3);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.85f));
+            g2d.drawImage(glow, ecx - coreSize / 2, ecy - coreSize / 2,
+                    coreSize, coreSize, null);
+            g2d.setComposite(old);
 
             // Health bar above the enemy.
             int hbWidth = er * 2;
@@ -500,9 +526,39 @@ public class PolarityGamePanel extends GamePanel {
         if (model.getState() == GameModel.GameState.PAUSED) {
             drawOverlay(g2d, "PAUSED", "Press P to resume, ESC for menu");
         } else if (model.getState() == GameModel.GameState.GAME_OVER) {
-            drawOverlay(g2d, "GAME OVER",
-                    "Press R to restart, ESC for menu");
+            drawGameOver(g2d);
         }
+    }
+
+    /**
+     * Draws the game-over overlay: a dimmed screen with a wrecked hull
+     * sprite, the title, and the restart hint.
+     *
+     * @param g2d the graphics context
+     */
+    private void drawGameOver(Graphics2D g2d) {
+        drawOverlay(g2d, "GAME OVER",
+                "Press R to restart, ESC for menu");
+        int cx = PLAY_WIDTH / 2;
+        int wreckX = cx;
+        int wreckY = PLAY_HEIGHT / 2 - 120;
+        // Lingering burning-hull flare behind the wreck.
+        BufferedImage ember = Assets.tintedScaled("flaming_meteor.png",
+                new Color(255, 140, 60), 0.6f, 48, 48);
+        Composite old = g2d.getComposite();
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER,
+                (float) (0.4 + 0.2 * Math.sin(scroll * 0.12))));
+        g2d.drawImage(ember, wreckX - 8, wreckY - 8, null);
+        // Tilted, faded wrecked hull.
+        AffineTransform xform = g2d.getTransform();
+        g2d.rotate(Math.toRadians(-18), wreckX, wreckY + 24);
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, 0.75f));
+        g2d.drawImage(Assets.get("ship_3.png"), wreckX - 40, wreckY - 16,
+                80, 80, null);
+        g2d.setTransform(xform);
+        g2d.setComposite(old);
     }
 
     /**
