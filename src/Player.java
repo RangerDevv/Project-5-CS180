@@ -200,6 +200,15 @@ public class Player {
     }
 
     /**
+     * Sets the number of remaining lives, clamped to a minimum of zero.
+     *
+     * @param lives the new lives count
+     */
+    public void setLives(int lives) {
+        this.lives = Math.max(0, lives);
+    }
+
+    /**
      * Sets the active polarity.
      *
      * @param activePolarity the new polarity

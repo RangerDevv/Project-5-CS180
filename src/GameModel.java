@@ -644,6 +644,7 @@ public class GameModel {
         player.setY(Player.BOUNDARY_HEIGHT - player.getHeight() - 50);
         player.setActivePolarity(Polarity.CYAN);
         player.setAbsorbedEnergy(0);
+        player.setLives(Player.DEFAULT_LIVES);
         playerBullets.clear();
         enemyBullets.clear();
         enemies.clear();
