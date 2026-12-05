@@ -102,9 +102,7 @@ public class PolarityGamePanel extends GamePanel {
         this.scroll = 0;
 
         // Pre-warm the asset cache so the first frame has no hitches.
-        Assets.get("background.png");
         Assets.get("background_stars.png");
-        Assets.get("stars.png");
         Assets.get("ship_1.png");
         Assets.get("ship_2.png");
         Assets.get("ship_3.png");
@@ -220,15 +218,14 @@ public class PolarityGamePanel extends GamePanel {
     }
 
     /**
-     * Draws the three-layer parallax space background: a deep nebula
-     * tile, a slow dim star layer, and a fast bright star layer.
+     * Draws the single-layer parallax space background using the
+     * {@code background_stars.png} tile.
      *
      * @param g2d the graphics context
      */
     private void drawBackground(Graphics2D g2d) {
-        drawTiled(g2d, Assets.get("background.png"), 0.15, 0.85f);
-        drawTiled(g2d, Assets.get("background_stars.png"), 0.45, 0.9f);
-        drawTiled(g2d, Assets.get("stars.png"), 1.0, 0.9f);
+        // A single calm star field drifting slowly at full opacity.
+        drawTiled(g2d, Assets.get("background_stars.png"), 0.20, 1.0f);
     }
 
     /**

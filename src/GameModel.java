@@ -10,11 +10,15 @@ import java.util.Random;
  * <p>Gameplay mechanics:</p>
  * <ul>
  *   <li>The player toggles polarity between CYAN and MAGENTA (key: E)</li>
- *   <li>Bullets matching the player's polarity are absorbed (adding energy)</li>
- *   <li>Bullets of the opposite polarity deal damage</li>
+ *   <li>Enemy bullets matching the player's polarity are absorbed (adding
+ *       energy); bullets of the opposite polarity deal damage</li>
  *   <li>The player shoots bullets (key: SPACE)</li>
+ *   <li>Player bullets only damage enemies whose polarity matches the
+ *       bullet's own polarity; opposite-polarity shots pass through harmlessly</li>
  *   <li>Enemies descend from the top with randomized health, size,
  *       speed, polarity and fire rate &mdash; and they shoot back</li>
+ *   <li>Enemies bounce off all four edges and stay on-screen (they no longer
+ *       despawn at the bottom)</li>
  *   <li>Playable boundary is 600 wide by 800 tall</li>
  * </ul>
  *
@@ -275,7 +279,6 @@ public class GameModel {
         checkCollisions();
         checkEnemyBodyCollisions();
         cleanupBullets();
-        cleanupEnemies();
 
         if (!player.isAlive()) {
             state = GameState.GAME_OVER;
@@ -404,18 +407,27 @@ public class GameModel {
     }
 
     /**
-     * Removes bullets that have gone off-screen.
+     * Removes bullets that have gone off-screen. Because enemies now bounce
+     * off all edges (and can sit below the player, firing upward or sideways),
+     * a bullet is culled once its whole body is past any edge of the field.
      */
     private void cleanupBullets() {
-        playerBullets.removeIf(b -> b.getY() + b.getRadius() < 0);
-        enemyBullets.removeIf(b -> b.getY() - b.getRadius() > Player.BOUNDARY_HEIGHT);
+        playerBullets.removeIf(GameModel::isOffField);
+        enemyBullets.removeIf(GameModel::isOffField);
     }
 
     /**
-     * Removes enemies that have drifted fully off the bottom of the field.
+     * Returns whether a bullet has moved entirely outside the playfield.
+     *
+     * @param b the bullet to test
+     * @return true if the bullet is fully off any edge
      */
-    private void cleanupEnemies() {
-        enemies.removeIf(e -> e.getY() - e.getRadius() > Player.BOUNDARY_HEIGHT);
+    private static boolean isOffField(Bullet b) {
+        int r = b.getRadius();
+        return b.getY() + r < 0
+                || b.getY() - r > Player.BOUNDARY_HEIGHT
+                || b.getX() + r < 0
+                || b.getX() - r > Player.BOUNDARY_WIDTH;
     }
 
     // --- Enemy Behavior ---
@@ -430,6 +442,15 @@ public class GameModel {
             if (enemy.getX() - enemy.getRadius() < 0
                     || enemy.getX() + enemy.getRadius() > Player.BOUNDARY_WIDTH) {
                 enemy.reverseHorizontal();
+            }
+            // Bounce off the top and bottom edges so enemies stay on-screen
+            // and never drift off or despawn at the vertical boundaries.
+            if (enemy.getY() - enemy.getRadius() < 0) {
+                enemy.setY(enemy.getRadius());
+                enemy.reverseVertical();
+            } else if (enemy.getY() + enemy.getRadius() > Player.BOUNDARY_HEIGHT) {
+                enemy.setY(Player.BOUNDARY_HEIGHT - enemy.getRadius());
+                enemy.reverseVertical();
             }
             enemy.tickShotTimer();
             if (enemy.canShoot()) {
@@ -464,8 +485,10 @@ public class GameModel {
     }
 
     /**
-     * Resolves player shots hitting enemies. Each hit deals one damage and
-     * consumes the bullet; a destroyed enemy awards {@link #ENEMY_KILL_SCORE}.
+     * Resolves player shots hitting enemies. A bullet only damages an enemy
+     * whose polarity matches its own; opposite-polarity bullets pass through
+     * harmlessly. Each damaging hit deals one damage and consumes the bullet;
+     * a destroyed enemy awards {@link #ENEMY_KILL_SCORE}.
      */
     private void resolvePlayerShots() {
         List<Bullet> spentBullets = new ArrayList<>();
@@ -476,7 +499,9 @@ public class GameModel {
                 if (spentBullets.contains(pb)) {
                     continue;
                 }
-                if (bulletHitsEnemy(pb, enemy)) {
+                // Same-colored bullets only damage same-colored enemies.
+                if (pb.getPolarity() == enemy.getPolarity()
+                        && bulletHitsEnemy(pb, enemy)) {
                     spentBullets.add(pb);
                     if (enemy.takeDamage()) {
                         destroyed.add(enemy);
@@ -556,7 +581,9 @@ public class GameModel {
         double vy = randomDouble(ENEMY_MIN_SPEED_Y, ENEMY_MAX_SPEED_Y);
         int shotInterval = randomInt(ENEMY_MIN_SHOT_INTERVAL, ENEMY_MAX_SHOT_INTERVAL);
         int x = radius + rng.nextInt(Math.max(1, Player.BOUNDARY_WIDTH - 2 * radius));
-        enemies.add(new Enemy(x, -radius, radius, polarity, health, vx, vy,
+        // Spawn just inside the top edge so the vertical bounce keeps the
+        // enemy on-screen instead of sliding in from off the top.
+        enemies.add(new Enemy(x, radius, radius, polarity, health, vx, vy,
                 shotInterval));
     }
 
@@ -789,7 +816,7 @@ public class GameModel {
         private double vx;
 
         /** The downward velocity in pixels per update. */
-        private final double vy;
+        private double vy;
 
         /** The radius of the enemy's circular body. */
         private final int radius;
@@ -848,6 +875,24 @@ public class GameModel {
          */
         public void reverseHorizontal() {
             vx = -vx;
+        }
+
+        /**
+         * Flips the vertical velocity so the enemy bounces off the top or
+         * bottom edge of the field.
+         */
+        public void reverseVertical() {
+            vy = -vy;
+        }
+
+        /**
+         * Sets the center y-coordinate (used to clamp the enemy inside the
+         * vertical bounds when it bounces).
+         *
+         * @param y new center y position
+         */
+        public void setY(double y) {
+            this.y = y;
         }
 
         /**
