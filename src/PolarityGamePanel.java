@@ -51,6 +51,12 @@ public class PolarityGamePanel extends GamePanel {
     /** High-contrast color for neutral UI text. */
     private static final Color UI_TEXT_COLOR = Color.WHITE;
 
+    /** Color used to signal overdrive mode (powered-up shots, HUD). */
+    private static final Color OVERDRIVE_COLOR = new Color(255, 210, 60);
+
+    /** Single color of the energy/overdrive meter fill (turns green on absorb). */
+    private static final Color ENERGY_GREEN = new Color(80, 255, 120);
+
     /** The screens this panel can display. */
     private enum Screen {
         /** The main menu. */
@@ -342,6 +348,10 @@ public class PolarityGamePanel extends GamePanel {
             "Same-color bullets are ABSORBED.",
             "Opposite-color bullets deal DAMAGE.",
             "",
+            "Fill the ENERGY meter with absorbed",
+            "bullets to trigger OVERDRIVE:",
+            "faster, stronger shots!",
+            "",
             "Enemies have HEALTH bars.",
             "They shoot back - destroy them first!"
         };
@@ -444,18 +454,35 @@ public class PolarityGamePanel extends GamePanel {
             g2d.fillRect(hbX, hbY, filledHp, hbHeight);
         }
 
-        // Player bullets: polarity-tinted laser bolts.
+        // Player bullets: polarity-tinted laser bolts. Overdrive bolts
+        // (extra damage) are drawn larger, gold-tinted, with a glow.
         BufferedImage laserCyan =
                 Assets.tinted("laser.png", CYAN_COLOR, 0.7f);
         BufferedImage laserMagenta =
                 Assets.tinted("laser.png", MAGENTA_COLOR, 0.7f);
+        BufferedImage laserOverdrive =
+                Assets.tinted("laser.png", OVERDRIVE_COLOR, 0.95f);
+        BufferedImage odGlow = Assets.tintedScaled("flare.png",
+                OVERDRIVE_COLOR, 0.8f, 20, 20);
         for (GameModel.Bullet b : model.getPlayerBullets()) {
             int cx = (int) Math.round(b.getX());
             int cy = (int) Math.round(b.getY());
-            BufferedImage img = (b.getPolarity() == Polarity.CYAN)
-                    ? laserCyan : laserMagenta;
-            g2d.drawImage(img, cx - img.getWidth() / 2,
-                    cy - img.getHeight() / 2, 10, 16, null);
+            boolean overdrive =
+                    b.getDamage() > GameModel.PLAYER_BULLET_DAMAGE;
+            if (overdrive) {
+                Composite old = g2d.getComposite();
+                g2d.setComposite(AlphaComposite.getInstance(
+                        AlphaComposite.SRC_OVER,
+                        (float) (0.6 + 0.25 * Math.sin(scroll * 0.5))));
+                g2d.drawImage(odGlow, cx - 10, cy - 10, null);
+                g2d.setComposite(old);
+                g2d.drawImage(laserOverdrive, cx - 7, cy - 13, 14, 26, null);
+            } else {
+                BufferedImage img = (b.getPolarity() == Polarity.CYAN)
+                        ? laserCyan : laserMagenta;
+                g2d.drawImage(img, cx - img.getWidth() / 2,
+                        cy - img.getHeight() / 2, 10, 16, null);
+            }
         }
 
         // Enemy bullets: glowing polarity flares.
@@ -512,6 +539,17 @@ public class PolarityGamePanel extends GamePanel {
                 playerColor, 0.8f, 12, 12);
         double flicker = 0.5 + 0.3 * Math.sin(scroll * 0.7);
         Composite old = g2d.getComposite();
+
+        // Overdrive aura: pulsing gold corona behind the ship.
+        if (p.isOverdrive()) {
+            BufferedImage aura = Assets.tintedScaled("flare.png",
+                    OVERDRIVE_COLOR, 0.9f, 72, 72);
+            double auraPulse = 0.45 + 0.3 * Math.sin(scroll * 0.35);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, (float) auraPulse));
+            g2d.drawImage(aura, px + pw / 2 - 36, py + ph / 2 - 36, null);
+        }
+
         g2d.setComposite(AlphaComposite.getInstance(
                 AlphaComposite.SRC_OVER, (float) flicker));
         g2d.drawImage(engine, px + pw / 2 - 6, py + ph - 4, null);
@@ -647,17 +685,37 @@ public class PolarityGamePanel extends GamePanel {
         g2d.fillRect(barX - 1, barY - 1, barWidth + 2, barHeight + 2);
         g2d.setColor(new Color(60, 60, 70));
         g2d.fillRect(barX, barY, barWidth, barHeight);
-        int filled = (int) ((double) p.getAbsorbedEnergy()
-                / Player.MAX_ABSORBED_ENERGY * barWidth);
+        int filled;
+        String energyLabel;
+        // The meter is a single green color (it fills/tints green once
+        // anything is absorbed) to avoid polarity/overdrive color confusion.
         BufferedImage energyFill = Assets.tintedScaled("flare.png",
-                CYAN_COLOR, 0.75f, 16, 16);
+                ENERGY_GREEN, 0.85f, 16, 16);
+        if (p.isOverdrive()) {
+            // While overdrive runs, the meter drains down as a timer.
+            filled = (int) ((double) p.getOverdriveTimer()
+                    / Player.OVERDRIVE_DURATION * barWidth);
+            energyLabel = "OVERDRIVE!";
+        } else {
+            filled = (int) ((double) p.getAbsorbedEnergy()
+                    / Player.MAX_ABSORBED_ENERGY * barWidth);
+            energyLabel = "ENERGY " + p.getAbsorbedEnergy()
+                    + "/" + Player.MAX_ABSORBED_ENERGY;
+        }
         g2d.drawImage(energyFill, barX, barY,
                 Math.max(0, filled), barHeight, null);
 
         g2d.setFont(new Font("Monospaced", Font.BOLD, 12));
-        g2d.setColor(UI_TEXT_COLOR);
-        g2d.drawString("ENERGY " + p.getAbsorbedEnergy()
-                + "/" + Player.MAX_ABSORBED_ENERGY, barX + 2, barY - 5);
+        if (p.isOverdrive()) {
+            // Pulsing green label while powered up.
+            double pulse = 0.6 + 0.4 * Math.sin(scroll * 0.3);
+            g2d.setColor(new Color(ENERGY_GREEN.getRed(),
+                    ENERGY_GREEN.getGreen(), ENERGY_GREEN.getBlue(),
+                    (int) (255 * pulse)));
+        } else {
+            g2d.setColor(UI_TEXT_COLOR);
+        }
+        g2d.drawString(energyLabel, barX + 2, barY - 5);
 
         // Current polarity indicator with a glowing orb.
         Color polColor = polarityColor(p.getActivePolarity());

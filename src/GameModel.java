@@ -42,6 +42,15 @@ public class GameModel {
     /** Vertical speed of player bullets (upward per update). */
     public static final int PLAYER_BULLET_SPEED = -10;
 
+    /** Vertical speed of player bullets while overdrive is active. */
+    public static final int OVERDRIVE_BULLET_SPEED = -18;
+
+    /** Damage dealt by a normal player bullet. */
+    public static final int PLAYER_BULLET_DAMAGE = 1;
+
+    /** Damage dealt by a player bullet while overdrive is active. */
+    public static final int OVERDRIVE_BULLET_DAMAGE = 3;
+
     /** Vertical speed of enemy bullets (downward per update). */
     public static final int ENEMY_BULLET_SPEED = 5;
 
@@ -98,6 +107,9 @@ public class GameModel {
 
     /** Minimum frames between player shots (cooldown). */
     public static final int SHOOT_COOLDOWN = 8;
+
+    /** Frames between player shots while overdrive is active (rapid fire). */
+    public static final int OVERDRIVE_SHOOT_COOLDOWN = 4;
 
     /** Game states. */
     public enum GameState {
@@ -231,16 +243,24 @@ public class GameModel {
     /**
      * Handles the shoot input (SPACE key).
      * Fires a player bullet from the center of the ship if cooldown has elapsed.
+     *
+     * <p>While overdrive is active, shots fire faster, travel faster, and
+     * deal extra damage.</p>
      */
     public void handleShoot() {
         if (state != GameState.PLAYING) {
             return;
         }
-        if (frameCount % SHOOT_COOLDOWN == 0) {
+        boolean overdrive = player.isOverdrive();
+        int cooldown = overdrive ? OVERDRIVE_SHOOT_COOLDOWN : SHOOT_COOLDOWN;
+        if (frameCount % cooldown == 0) {
             int bulletX = player.getX() + player.getWidth() / 2;
             int bulletY = player.getY();
-            playerBullets.add(new Bullet(bulletX, bulletY, 0, PLAYER_BULLET_SPEED,
-                    PLAYER_BULLET_RADIUS, player.getActivePolarity(), true));
+            int speed = overdrive ? OVERDRIVE_BULLET_SPEED : PLAYER_BULLET_SPEED;
+            int damage = overdrive ? OVERDRIVE_BULLET_DAMAGE : PLAYER_BULLET_DAMAGE;
+            playerBullets.add(new Bullet(bulletX, bulletY, 0, speed,
+                    PLAYER_BULLET_RADIUS, player.getActivePolarity(), true,
+                    damage));
         }
     }
 
@@ -271,6 +291,7 @@ public class GameModel {
             return;
         }
 
+        player.tickOverdrive();
         updatePlayerBullets();
         updateEnemyBullets();
         updateEnemies();
@@ -503,7 +524,7 @@ public class GameModel {
                 if (pb.getPolarity() == enemy.getPolarity()
                         && bulletHitsEnemy(pb, enemy)) {
                     spentBullets.add(pb);
-                    if (enemy.takeDamage()) {
+                    if (enemy.takeDamage(pb.getDamage())) {
                         destroyed.add(enemy);
                         score += ENEMY_KILL_SCORE;
                         spawnExplosion(enemy.getX(), enemy.getY(),
@@ -644,6 +665,7 @@ public class GameModel {
         player.setY(Player.BOUNDARY_HEIGHT - player.getHeight() - 50);
         player.setActivePolarity(Polarity.CYAN);
         player.setAbsorbedEnergy(0);
+        player.clearOverdrive();
         player.setLives(Player.DEFAULT_LIVES);
         playerBullets.clear();
         enemyBullets.clear();
@@ -925,7 +947,17 @@ public class GameModel {
          * @return true if this damage destroyed the enemy
          */
         public boolean takeDamage() {
-            health--;
+            return takeDamage(1);
+        }
+
+        /**
+         * Applies the given amount of damage.
+         *
+         * @param amount the damage to apply
+         * @return true if this damage destroyed the enemy
+         */
+        public boolean takeDamage(int amount) {
+            health -= amount;
             return health <= 0;
         }
 
@@ -1019,8 +1051,11 @@ public class GameModel {
         /** Whether this bullet was fired by the player (true) or an enemy (false). */
         private final boolean fromPlayer;
 
+        /** Hit points of damage this bullet deals when it strikes an enemy. */
+        private final int damage;
+
         /**
-         * Creates a new bullet.
+         * Creates a new bullet that deals one point of damage.
          *
          * @param x          the initial center x position
          * @param y          the initial center y position
@@ -1032,6 +1067,24 @@ public class GameModel {
          */
         public Bullet(double x, double y, double vx, double vy, int radius,
                       Polarity polarity, boolean fromPlayer) {
+            this(x, y, vx, vy, radius, polarity, fromPlayer,
+                    PLAYER_BULLET_DAMAGE);
+        }
+
+        /**
+         * Creates a new bullet with an explicit damage value.
+         *
+         * @param x          the initial center x position
+         * @param y          the initial center y position
+         * @param vx         the horizontal velocity
+         * @param vy         the vertical velocity
+         * @param radius     the bullet radius
+         * @param polarity   the bullet's polarity
+         * @param fromPlayer true if fired by the player, false if enemy-fired
+         * @param damage     the damage dealt when hitting an enemy
+         */
+        public Bullet(double x, double y, double vx, double vy, int radius,
+                      Polarity polarity, boolean fromPlayer, int damage) {
             this.x = x;
             this.y = y;
             this.vx = vx;
@@ -1039,6 +1092,7 @@ public class GameModel {
             this.radius = radius;
             this.polarity = polarity;
             this.fromPlayer = fromPlayer;
+            this.damage = damage;
         }
 
         /**
@@ -1102,6 +1156,15 @@ public class GameModel {
          */
         public boolean isFromPlayer() {
             return fromPlayer;
+        }
+
+        /**
+         * Returns the damage this bullet deals when it hits an enemy.
+         *
+         * @return damage amount
+         */
+        public int getDamage() {
+            return damage;
         }
 
         /**

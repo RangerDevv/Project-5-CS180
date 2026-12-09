@@ -31,6 +31,13 @@ public class Player {
     /** The minimum amount of absorbed energy. */
     public static final int MIN_ABSORBED_ENERGY = 0;
 
+    /**
+     * Duration of overdrive mode, in update ticks. Overdrive triggers
+     * automatically whenever absorbing bullets fills the energy meter,
+     * drains the meter, and temporarily empowers the player's shots.
+     */
+    public static final int OVERDRIVE_DURATION = 300;
+
     /** The x-coordinate of the player's top-left corner. */
     private int x;
 
@@ -52,6 +59,9 @@ public class Player {
     /** The current polarity of the player's ship. */
     private Polarity activePolarity;
 
+    /** Remaining ticks of overdrive mode (0 when inactive). */
+    private int overdriveTimer;
+
     /**
      * Creates a new Player at the specified position with default dimensions.
      *
@@ -66,6 +76,7 @@ public class Player {
         this.lives = DEFAULT_LIVES;
         this.absorbedEnergy = MIN_ABSORBED_ENERGY;
         this.activePolarity = Polarity.CYAN;
+        this.overdriveTimer = 0;
     }
 
     /**
@@ -80,6 +91,7 @@ public class Player {
         this.lives = DEFAULT_LIVES;
         this.absorbedEnergy = MIN_ABSORBED_ENERGY;
         this.activePolarity = Polarity.CYAN;
+        this.overdriveTimer = 0;
     }
 
     // --- Getters ---
@@ -270,10 +282,19 @@ public class Player {
      * Absorbs a specified amount of energy from a matching-polarity bullet.
      * The absorbed energy is clamped to [0, 100].
      *
+     * <p>If absorbing fills the meter (and overdrive is not already
+     * active), overdrive mode triggers: the meter drains to zero and
+     * the player enters a temporary powered-up state lasting
+     * {@link #OVERDRIVE_DURATION} ticks.</p>
+     *
      * @param amount the energy to absorb
      */
     public void absorbEnergy(int amount) {
         setAbsorbedEnergy(this.absorbedEnergy + amount);
+        if (!isOverdrive() && isEnergyFull()) {
+            this.overdriveTimer = OVERDRIVE_DURATION;
+            this.absorbedEnergy = MIN_ABSORBED_ENERGY;
+        }
     }
 
     /**
@@ -302,5 +323,44 @@ public class Player {
      */
     public boolean isEnergyFull() {
         return absorbedEnergy >= MAX_ABSORBED_ENERGY;
+    }
+
+    // --- Overdrive Methods ---
+
+    /**
+     * Returns whether overdrive mode is currently active. While active,
+     * the player's shots are faster and deal more damage.
+     *
+     * @return true if the overdrive timer is running
+     */
+    public boolean isOverdrive() {
+        return overdriveTimer > 0;
+    }
+
+    /**
+     * Returns the remaining duration of overdrive mode.
+     *
+     * @return ticks left in overdrive (0 when inactive)
+     */
+    public int getOverdriveTimer() {
+        return overdriveTimer;
+    }
+
+    /**
+     * Counts the overdrive timer down by one tick. Does nothing when
+     * overdrive is inactive.
+     */
+    public void tickOverdrive() {
+        if (overdriveTimer > 0) {
+            overdriveTimer--;
+        }
+    }
+
+    /**
+     * Cancels overdrive mode and empties the energy meter.
+     */
+    public void clearOverdrive() {
+        overdriveTimer = 0;
+        absorbedEnergy = MIN_ABSORBED_ENERGY;
     }
 }
