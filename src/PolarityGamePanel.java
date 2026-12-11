@@ -94,6 +94,24 @@ public class PolarityGamePanel extends GamePanel {
     /** Upper bound for concurrent enemies as difficulty ramps up. */
     private static final int MAX_MAX_ENEMIES = 8;
 
+    /** Number of procedural background stars. */
+    private static final int STAR_COUNT = 200;
+
+    /** X positions of background stars. */
+    private final float[] starX;
+    /** Y positions of background stars. */
+    private final float[] starY;
+    /** Sizes (radius) of background stars in pixels. */
+    private final float[] starSize;
+    /** Base brightness (0-1) of each star. */
+    private final float[] starBase;
+    /** Twinkle phase offset for each star. */
+    private final float[] starPhase;
+    /** Twinkle speed (radians per scroll unit) for each star. */
+    private final float[] starTwinkle;
+    /** Parallax scroll speed multiplier for each star. */
+    private final float[] starSpeed;
+
     /**
      * Creates the polarity game panel, initializing the model and
      * resizing the panel to the 600x800 vertical playfield.
@@ -107,8 +125,34 @@ public class PolarityGamePanel extends GamePanel {
         this.spawnTimer = 0;
         this.scroll = 0;
 
+        // Initialize the procedural star field.
+        starX = new float[STAR_COUNT];
+        starY = new float[STAR_COUNT];
+        starSize = new float[STAR_COUNT];
+        starBase = new float[STAR_COUNT];
+        starPhase = new float[STAR_COUNT];
+        starTwinkle = new float[STAR_COUNT];
+        starSpeed = new float[STAR_COUNT];
+        for (int i = 0; i < STAR_COUNT; i++) {
+            starX[i] = (float) (rng.nextDouble() * PLAY_WIDTH);
+            starY[i] = (float) (rng.nextDouble() * PLAY_HEIGHT);
+            // Size distribution: mostly tiny, some small, few medium.
+            float r = (float) rng.nextDouble();
+            if (r < 0.60f) {
+                starSize[i] = 1.0f;
+            } else if (r < 0.90f) {
+                starSize[i] = 1.5f;
+            } else {
+                starSize[i] = 2.0f + rng.nextFloat();
+            }
+            starBase[i] = 0.4f + 0.6f * rng.nextFloat();
+            starPhase[i] = (float) (rng.nextDouble() * Math.PI * 2);
+            starTwinkle[i] = 0.015f + 0.035f * rng.nextFloat();
+            // Parallax: larger stars appear closer and scroll faster.
+            starSpeed[i] = 0.04f + (starSize[i] / 3.0f) * 0.18f;
+        }
+
         // Pre-warm the asset cache so the first frame has no hitches.
-        Assets.get("background_stars.png");
         Assets.get("ship_1.png");
         Assets.get("ship_2.png");
         Assets.get("ship_3.png");
@@ -224,39 +268,35 @@ public class PolarityGamePanel extends GamePanel {
     }
 
     /**
-     * Draws the single-layer parallax space background using the
-     * {@code background_stars.png} tile.
+     * Draws a procedural star field with parallax scrolling and a
+     * gentle per-star twinkle effect.
      *
      * @param g2d the graphics context
      */
     private void drawBackground(Graphics2D g2d) {
-        // A single calm star field drifting slowly at full opacity.
-        drawTiled(g2d, Assets.get("background_stars.png"), 0.20, 1.0f);
-    }
+        // Solid deep-space base.
+        g2d.setColor(new Color(6, 6, 16));
+        g2d.fillRect(0, 0, PLAY_WIDTH, PLAY_HEIGHT);
 
-    /**
-     * Tiles a background image across the playfield, scrolled downward
-     * at the given parallax speed and blended at the given alpha.
-     *
-     * @param g2d   the graphics context
-     * @param img   the tile image
-     * @param speed parallax scroll multiplier
-     * @param alpha opacity in {@code [0, 1]}
-     */
-    private void drawTiled(Graphics2D g2d, BufferedImage img,
-                           double speed, float alpha) {
-        int w = img.getWidth();
-        int h = img.getHeight();
-        int offY = (int) (scroll * speed) % h;
-        Composite old = g2d.getComposite();
-        g2d.setComposite(AlphaComposite.getInstance(
-                AlphaComposite.SRC_OVER, alpha));
-        for (int ty = -offY; ty < PLAY_HEIGHT; ty += h) {
-            for (int tx = 0; tx < PLAY_WIDTH; tx += w) {
-                g2d.drawImage(img, tx, ty, null);
-            }
+        for (int i = 0; i < STAR_COUNT; i++) {
+            // Scroll the star downward with its parallax speed, wrapping.
+            float y = (float) ((starY[i] + scroll * starSpeed[i]) % PLAY_HEIGHT);
+            if (y < 0) y += PLAY_HEIGHT;
+
+            // Twinkle: oscillate brightness around the base value.
+            float twinkle = 0.65f
+                    + 0.35f * (float) Math.sin(scroll * starTwinkle[i] + starPhase[i]);
+            float brightness = starBase[i] * twinkle;
+            int alpha = (int) (255 * brightness);
+
+            // Slight blue-white tint for a natural star look.
+            g2d.setColor(new Color(210, 215, 255, alpha));
+
+            float sz = starSize[i];
+            g2d.fillOval(
+                    (int) (starX[i] - sz / 2f), (int) (y - sz / 2f),
+                    (int) sz + 1, (int) sz + 1);
         }
-        g2d.setComposite(old);
     }
 
     /**
@@ -662,7 +702,11 @@ public class PolarityGamePanel extends GamePanel {
 
         // Lives as ship icons (top left, after the FPS line at y=16).
         BufferedImage lifeShip = Assets.get("ship_1.png");
-        for (int i = 0; i < p.getLives(); i++) {
+        int livesCount = p.getLives();
+        // Dark backdrop for contrast against the starfield.
+        g2d.setColor(new Color(0, 0, 0, 140));
+        g2d.fillRoundRect(6, 30, livesCount * 20 + 4, 24, 6, 6);
+        for (int i = 0; i < livesCount; i++) {
             int ix = 12 + i * 20;
             int iy = 34;
             g2d.drawImage(lifeShip, ix, iy, 16, 16, null);
