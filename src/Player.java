@@ -38,11 +38,32 @@ public class Player {
      */
     public static final int OVERDRIVE_DURATION = 300;
 
-    /** The x-coordinate of the player's top-left corner. */
-    private int x;
+    /** Horizontal thrust acceleration (pixels per tick per tick). */
+    public static final double THRUST_ACCEL = 0.45;
 
-    /** The y-coordinate of the player's top-left corner. */
-    private int y;
+    /** Vertical thrust acceleration (pixels per tick per tick). */
+    public static final double THRUST_ACCEL_Y = 0.45;
+
+    /** Velocity damping factor applied each tick (1.0 = no friction). */
+    public static final double FRICTION = 0.92;
+
+    /** Maximum horizontal speed in pixels per tick. */
+    public static final double MAX_SPEED_X = 6.0;
+
+    /** Maximum vertical speed in pixels per tick. */
+    public static final double MAX_SPEED_Y = 6.0;
+
+    /** Pixel-precision x position (top-left corner). */
+    private double px;
+
+    /** Pixel-precision y position (top-left corner). */
+    private double py;
+
+    /** Current horizontal velocity in pixels per tick. */
+    private double vx;
+
+    /** Current vertical velocity in pixels per tick. */
+    private double vy;
 
     /** The width of the player's hitbox. */
     private int width;
@@ -69,8 +90,10 @@ public class Player {
      * @param y the initial y-coordinate (top-left corner)
      */
     public Player(int x, int y) {
-        this.x = x;
-        this.y = y;
+        this.px = x;
+        this.py = y;
+        this.vx = 0;
+        this.vy = 0;
         this.width = DEFAULT_WIDTH;
         this.height = DEFAULT_HEIGHT;
         this.lives = DEFAULT_LIVES;
@@ -84,8 +107,10 @@ public class Player {
      * with default dimensions and starting values.
      */
     public Player() {
-        this.x = (BOUNDARY_WIDTH - DEFAULT_WIDTH) / 2;
-        this.y = BOUNDARY_HEIGHT - DEFAULT_HEIGHT - 50;
+        this.px = (BOUNDARY_WIDTH - DEFAULT_WIDTH) / 2.0;
+        this.py = BOUNDARY_HEIGHT - DEFAULT_HEIGHT - 50;
+        this.vx = 0;
+        this.vy = 0;
         this.width = DEFAULT_WIDTH;
         this.height = DEFAULT_HEIGHT;
         this.lives = DEFAULT_LIVES;
@@ -102,7 +127,7 @@ public class Player {
      * @return the x position
      */
     public int getX() {
-        return x;
+        return (int) px;
     }
 
     /**
@@ -111,7 +136,7 @@ public class Player {
      * @return the y position
      */
     public int getY() {
-        return y;
+        return (int) py;
     }
 
     /**
@@ -163,20 +188,24 @@ public class Player {
 
     /**
      * Sets the x-coordinate and clamps it within the playable boundary.
+     * Also zeroes horizontal velocity.
      *
      * @param x the new x-coordinate
      */
     public void setX(int x) {
-        this.x = clampX(x);
+        this.px = clampX(x);
+        this.vx = 0;
     }
 
     /**
      * Sets the y-coordinate and clamps it within the playable boundary.
+     * Also zeroes vertical velocity.
      *
      * @param y the new y-coordinate
      */
     public void setY(int y) {
-        this.y = clampY(y);
+        this.py = clampY(y);
+        this.vy = 0;
     }
 
     /**
@@ -232,14 +261,79 @@ public class Player {
     // --- Movement Methods ---
 
     /**
-     * Moves the player by the specified delta and clamps to the playable boundary.
+     * Applies thrust in the given direction, adding to the ship's velocity.
+     * This is called each frame with the current input direction.
      *
-     * @param dx the horizontal movement (positive = right, negative = left)
-     * @param dy the vertical movement (positive = down, negative = up)
+     * @param dirX horizontal direction (-1, 0, or 1)
+     * @param dirY vertical direction (-1, 0, or 1)
      */
-    public void move(int dx, int dy) {
-        this.x = clampX(this.x + dx);
-        this.y = clampY(this.y + dy);
+    public void applyThrust(int dirX, int dirY) {
+        vx += dirX * THRUST_ACCEL;
+        vy += dirY * THRUST_ACCEL_Y;
+    }
+
+    /**
+     * Advances the ship's physics by one tick: applies friction,
+     * clamps velocity, integrates position, and bounces off walls.
+     */
+    public void updatePhysics() {
+        // Apply friction (simulates space drag for game feel).
+        vx *= FRICTION;
+        vy *= FRICTION;
+
+        // Stop tiny residual velocities to prevent jitter.
+        if (Math.abs(vx) < 0.01) vx = 0;
+        if (Math.abs(vy) < 0.01) vy = 0;
+
+        // Clamp to max speed.
+        vx = Math.max(-MAX_SPEED_X, Math.min(MAX_SPEED_X, vx));
+        vy = Math.max(-MAX_SPEED_Y, Math.min(MAX_SPEED_Y, vy));
+
+        // Integrate position.
+        px += vx;
+        py += vy;
+
+        // Bounce off boundaries (zero-gravity feel: ship stops at wall).
+        if (px < 0) {
+            px = 0;
+            vx = 0;
+        } else if (px > BOUNDARY_WIDTH - width) {
+            px = BOUNDARY_WIDTH - width;
+            vx = 0;
+        }
+        if (py < 0) {
+            py = 0;
+            vy = 0;
+        } else if (py > BOUNDARY_HEIGHT - height) {
+            py = BOUNDARY_HEIGHT - height;
+            vy = 0;
+        }
+    }
+
+    /**
+     * Returns the current horizontal velocity.
+     *
+     * @return vx in pixels per tick
+     */
+    public double getVx() {
+        return vx;
+    }
+
+    /**
+     * Returns the current vertical velocity.
+     *
+     * @return vy in pixels per tick
+     */
+    public double getVy() {
+        return vy;
+    }
+
+    /**
+     * Zeroes both velocity components.
+     */
+    public void zeroVelocity() {
+        vx = 0;
+        vy = 0;
     }
 
     /**
@@ -248,7 +342,7 @@ public class Player {
      * @param x the x-coordinate to clamp
      * @return the clamped x-coordinate
      */
-    private int clampX(int x) {
+    private double clampX(int x) {
         return Math.max(0, Math.min(BOUNDARY_WIDTH - width, x));
     }
 
@@ -258,7 +352,7 @@ public class Player {
      * @param y the y-coordinate to clamp
      * @return the clamped y-coordinate
      */
-    private int clampY(int y) {
+    private double clampY(int y) {
         return Math.max(0, Math.min(BOUNDARY_HEIGHT - height, y));
     }
 

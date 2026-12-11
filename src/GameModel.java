@@ -33,11 +33,6 @@ public class GameModel {
     /** Key code for the Space key used to shoot. */
     public static final int KEY_SHOOT = ' ';
 
-    /** Horizontal speed of the player in pixels per update. */
-    public static final int PLAYER_SPEED = 5;
-
-    /** Vertical speed of the player in pixels per update. */
-    public static final int PLAYER_SPEED_Y = 5;
 
     /** Vertical speed of player bullets (upward per update). */
     public static final int PLAYER_BULLET_SPEED = -10;
@@ -274,7 +269,7 @@ public class GameModel {
         if (state != GameState.PLAYING) {
             return;
         }
-        player.move(dx * PLAYER_SPEED, dy * PLAYER_SPEED_Y);
+        player.applyThrust(dx, dy);
     }
 
     // --- Update ---
@@ -291,6 +286,7 @@ public class GameModel {
             return;
         }
 
+        player.updatePhysics();
         player.tickOverdrive();
         updatePlayerBullets();
         updateEnemyBullets();
@@ -663,6 +659,7 @@ public class GameModel {
     public void resetGame() {
         player.setX((Player.BOUNDARY_WIDTH - player.getWidth()) / 2);
         player.setY(Player.BOUNDARY_HEIGHT - player.getHeight() - 50);
+        player.zeroVelocity();
         player.setActivePolarity(Polarity.CYAN);
         player.setAbsorbedEnergy(0);
         player.clearOverdrive();
