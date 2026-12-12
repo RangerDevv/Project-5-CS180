@@ -100,11 +100,53 @@ public class GameModel {
     /** Score gained when a player bullet destroys an enemy bullet. */
     public static final int BULLET_KILL_SCORE = 25;
 
+    /** Score gained for destroying a neutral meteor. */
+    public static final int METEOR_KILL_SCORE = 150;
+
+    /** Minimum meteor radius. */
+    public static final int METEOR_MIN_RADIUS = 14;
+
+    /** Maximum meteor radius. */
+    public static final int METEOR_MAX_RADIUS = 26;
+
+    /** Minimum meteor fall speed (pixels per tick, downward). */
+    public static final double METEOR_MIN_SPEED_Y = 1.5;
+
+    /** Maximum meteor fall speed (pixels per tick, downward). */
+    public static final double METEOR_MAX_SPEED_Y = 4.0;
+
+    /** Minimum meteor health. */
+    public static final int METEOR_MIN_HEALTH = 2;
+
+    /** Maximum meteor health. */
+    public static final int METEOR_MAX_HEALTH = 5;
+
     /** Minimum frames between player shots (cooldown). */
     public static final int SHOOT_COOLDOWN = 8;
 
     /** Frames between player shots while overdrive is active (rapid fire). */
     public static final int OVERDRIVE_SHOOT_COOLDOWN = 4;
+
+    /** Score threshold at which the final boss spawns. */
+    public static final int BOSS_SPAWN_SCORE = 2500;
+
+    /** Health of the final boss. */
+    public static final int BOSS_MAX_HEALTH = 60;
+
+    /** Radius of the final boss body. */
+    public static final int BOSS_RADIUS = 50;
+
+    /** Speed of boss laser bullets (pixels per tick). */
+    public static final double BOSS_LASER_SPEED = 2.5;
+
+    /** Number of bullets in a full radial burst. */
+    public static final int BOSS_BURST_COUNT = 16;
+
+    /** Frames between boss burst attacks. */
+    public static final int BOSS_BURST_INTERVAL = 90;
+
+    /** Score awarded for defeating the final boss. */
+    public static final int BOSS_KILL_SCORE = 1000;
 
     /** Game states. */
     public enum GameState {
@@ -113,7 +155,9 @@ public class GameModel {
         /** Game is paused. */
         PAUSED,
         /** Game has ended (player out of lives). */
-        GAME_OVER
+        GAME_OVER,
+        /** Player defeated the final boss. */
+        WIN
     }
 
     /** The player entity. */
@@ -128,11 +172,17 @@ public class GameModel {
     /** List of active enemies. */
     private final List<Enemy> enemies;
 
+    /** List of active neutral meteors (shootable by any polarity). */
+    private final List<Meteor> meteors;
+
     /** RNG used to randomize enemy stats. */
     private final Random rng;
 
     /** Short-lived visual effects (explosions, absorb flashes). */
     private final List<Effect> effects;
+
+    /** The final boss, or null when no boss is active. */
+    private Boss boss;
 
     /** Current game state. */
     private GameState state;
@@ -151,7 +201,9 @@ public class GameModel {
         this.playerBullets = new ArrayList<>();
         this.enemyBullets = new ArrayList<>();
         this.enemies = new ArrayList<>();
+        this.meteors = new ArrayList<>();
         this.effects = new ArrayList<>();
+        this.boss = null;
         this.rng = new Random();
         this.state = GameState.PLAYING;
         this.score = 0;
@@ -223,6 +275,24 @@ public class GameModel {
         return score;
     }
 
+    /**
+     * Returns the final boss, or null if no boss is active.
+     *
+     * @return the boss, or null
+     */
+    public Boss getBoss() {
+        return boss;
+    }
+
+    /**
+     * Returns true if the final boss is currently active (spawned and not destroyed).
+     *
+     * @return true if the boss fight is ongoing
+     */
+    public boolean isBossActive() {
+        return boss != null && !boss.isDestroyed();
+    }
+
     // --- Input Methods ---
 
     /**
@@ -286,15 +356,34 @@ public class GameModel {
             return;
         }
 
+        // Spawn the final boss when the score threshold is reached.
+        if (boss == null && score >= BOSS_SPAWN_SCORE) {
+            spawnBoss();
+        }
+
         player.updatePhysics();
         player.tickOverdrive();
         updatePlayerBullets();
         updateEnemyBullets();
-        updateEnemies();
+
+        if (boss != null) {
+            // Boss fight: no regular enemies or meteors.
+            updateBoss();
+            resolvePlayerShotsBoss();
+            checkBossBodyCollision();
+        } else {
+            // Normal mode: regular enemies and meteors.
+            updateEnemies();
+            updateMeteors();
+            resolvePlayerShots();
+            resolvePlayerShotsMeteors();
+            checkEnemyBodyCollisions();
+            checkMeteorPlayerCollisions();
+            cleanupMeteors();
+        }
+
         resolveBulletCrossfire();
-        resolvePlayerShots();
         checkCollisions();
-        checkEnemyBodyCollisions();
         cleanupBullets();
 
         if (!player.isAlive()) {
@@ -588,20 +677,65 @@ public class GameModel {
      * size, health, drift and descent speed, polarity, and fire rate.
      */
     public void spawnEnemy() {
-        int radius = randomInt(ENEMY_MIN_RADIUS, ENEMY_MAX_RADIUS);
+        int stage = getStage();
+        int radius = randomInt(ENEMY_MIN_RADIUS,
+                Math.min(ENEMY_MAX_RADIUS, ENEMY_MIN_RADIUS + stage * 2));
         Polarity polarity = rng.nextBoolean() ? Polarity.CYAN : Polarity.MAGENTA;
-        int health = randomInt(ENEMY_MIN_HEALTH, ENEMY_MAX_HEALTH);
-        double vx = randomDouble(ENEMY_MIN_SPEED_X, ENEMY_MAX_SPEED_X);
+        // Health scales with stage: base + stage bonus.
+        int health = randomInt(ENEMY_MIN_HEALTH,
+                Math.min(ENEMY_MAX_HEALTH + stage * 2,
+                        ENEMY_MIN_HEALTH + stage * 3));
+        double vx = randomDouble(ENEMY_MIN_SPEED_X,
+                Math.min(ENEMY_MAX_SPEED_X + stage * 0.3, ENEMY_MAX_SPEED_X * 2));
         if (rng.nextBoolean()) {
             vx = -vx;
         }
-        double vy = randomDouble(ENEMY_MIN_SPEED_Y, ENEMY_MAX_SPEED_Y);
-        int shotInterval = randomInt(ENEMY_MIN_SHOT_INTERVAL, ENEMY_MAX_SHOT_INTERVAL);
+        double vy = randomDouble(ENEMY_MIN_SPEED_Y,
+                Math.min(ENEMY_MAX_SPEED_Y + stage * 0.2, ENEMY_MAX_SPEED_Y * 2));
+        // Fire interval tightens with stage.
+        int shotInterval = randomInt(
+                Math.max(40, ENEMY_MIN_SHOT_INTERVAL - stage * 8),
+                Math.max(60, ENEMY_MAX_SHOT_INTERVAL - stage * 12));
         int x = radius + rng.nextInt(Math.max(1, Player.BOUNDARY_WIDTH - 2 * radius));
         // Spawn just inside the top edge so the vertical bounce keeps the
         // enemy on-screen instead of sliding in from off the top.
         enemies.add(new Enemy(x, radius, radius, polarity, health, vx, vy,
                 shotInterval));
+    }
+
+    /**
+     * Spawns a neutral meteor that falls from the top of the screen.
+     * Meteors have no polarity — any player bullet can damage them.
+     */
+    public void spawnMeteor() {
+        int stage = getStage();
+        int radius = randomInt(METEOR_MIN_RADIUS,
+                Math.min(METEOR_MAX_RADIUS, METEOR_MIN_RADIUS + stage * 2));
+        // Meteors get tougher at higher stages.
+        int health = randomInt(METEOR_MIN_HEALTH,
+                Math.min(METEOR_MAX_HEALTH + stage, METEOR_MIN_HEALTH + stage * 2));
+        double vy = randomDouble(METEOR_MIN_SPEED_Y,
+                Math.min(METEOR_MAX_SPEED_Y + stage * 0.3, METEOR_MAX_SPEED_Y * 1.5));
+        // Slight horizontal drift for variety.
+        double vx = randomDouble(-0.5, 0.5);
+        int x = radius + rng.nextInt(Math.max(1, Player.BOUNDARY_WIDTH - 2 * radius));
+        // Spawn just above the top edge so the meteor enters the screen.
+        meteors.add(new Meteor(x, -radius, radius, health, vx, vy));
+    }
+
+    /**
+     * Returns the current stage number (0-based), advancing every 600 ticks
+     * (about 10 seconds at 60 fps).
+     */
+    public int getStage() {
+        return frameCount / 600;
+    }
+
+    /**
+     * Returns the list of active meteors.
+     */
+    public List<Meteor> getMeteors() {
+        return meteors;
     }
 
     /**
@@ -616,6 +750,185 @@ public class GameModel {
     public void spawnEnemyBullet(int x, int y, Polarity polarity) {
         enemyBullets.add(new Bullet(x, y, 0, ENEMY_BULLET_SPEED,
                 ENEMY_BULLET_RADIUS, polarity, false));
+    }
+
+    // --- Boss Logic ---
+
+    /**
+     * Spawns the final boss, clearing all regular enemies and meteors
+     * to focus the fight on the boss alone.
+     */
+    private void spawnBoss() {
+        enemies.clear();
+        meteors.clear();
+        boss = new Boss();
+    }
+
+    /**
+     * Updates the boss: moves it and fires radial laser bursts
+     * when its internal timer elapses.
+     */
+    private void updateBoss() {
+        boss.move();
+        if (boss.tickBurst()) {
+            fireBossBurst();
+        }
+    }
+
+    /**
+     * Fires a full radial burst of laser bullets from the boss center.
+     * All bullets in the burst share the same polarity, which alternates
+     * between CYAN and MAGENTA each burst so the player must switch
+     * polarity to absorb them.
+     */
+    private void fireBossBurst() {
+        Polarity polarity = boss.consumeBurstPolarity();
+        double cx = boss.getX();
+        double cy = boss.getY();
+        double angleStep = (2.0 * Math.PI) / BOSS_BURST_COUNT;
+        for (int i = 0; i < BOSS_BURST_COUNT; i++) {
+            double angle = i * angleStep;
+            double vx = Math.cos(angle) * BOSS_LASER_SPEED;
+            double vy = Math.sin(angle) * BOSS_LASER_SPEED;
+            enemyBullets.add(new Bullet(
+                    cx + vx * BOSS_RADIUS,
+                    cy + vy * BOSS_RADIUS,
+                    vx, vy,
+                    ENEMY_BULLET_RADIUS, polarity, false));
+        }
+    }
+
+    /**
+     * Resolves player bullets hitting the boss. Any polarity damages the boss.
+     * When the boss is destroyed, awards bonus score and transitions to WIN.
+     */
+    private void resolvePlayerShotsBoss() {
+        List<Bullet> spent = new ArrayList<>();
+        for (Bullet pb : playerBullets) {
+            if (spent.contains(pb)) {
+                continue;
+            }
+            double dx = pb.getX() - boss.getX();
+            double dy = pb.getY() - boss.getY();
+            double radii = pb.getRadius() + BOSS_RADIUS;
+            if (dx * dx + dy * dy <= radii * radii) {
+                spent.add(pb);
+                if (boss.takeDamage(pb.getDamage())) {
+                    score += BOSS_KILL_SCORE;
+                    spawnExplosion(boss.getX(), boss.getY(), BOSS_RADIUS * 2);
+                    boss = null;
+                    state = GameState.WIN;
+                    break;
+                }
+            }
+        }
+        playerBullets.removeAll(spent);
+    }
+
+    /**
+     * Checks if the boss body collides with the player. The player takes
+     * damage on contact; the boss is unaffected.
+     */
+    private void checkBossBodyCollision() {
+        if (boss == null || boss.isDestroyed()) {
+            return;
+        }
+        double nearestX = clampToRange(boss.getX(),
+                player.getX(), player.getX() + player.getWidth());
+        double nearestY = clampToRange(boss.getY(),
+                player.getY(), player.getY() + player.getHeight());
+        double dx = boss.getX() - nearestX;
+        double dy = boss.getY() - nearestY;
+        if (dx * dx + dy * dy <= (double) BOSS_RADIUS * BOSS_RADIUS) {
+            player.takeDamage();
+            spawnExplosion(nearestX, nearestY, 20);
+        }
+    }
+
+    // --- Meteor Behavior ---
+
+    /**
+     * Advances each meteor by one tick.
+     */
+    private void updateMeteors() {
+        for (Meteor m : meteors) {
+            m.move();
+            // Bounce off side walls so the meteor stays on-screen.
+            if (m.getX() - m.getRadius() < 0) {
+                m.setX(m.getRadius());
+                m.reverseHorizontal();
+            } else if (m.getX() + m.getRadius() > Player.BOUNDARY_WIDTH) {
+                m.setX(Player.BOUNDARY_WIDTH - m.getRadius());
+                m.reverseHorizontal();
+            }
+        }
+    }
+
+    /**
+     * Resolves player shots hitting meteors. Any polarity can damage a
+     * meteor; a destroyed meteor awards {@link #METEOR_KILL_SCORE}.
+     */
+    private void resolvePlayerShotsMeteors() {
+        List<Bullet> spentBullets = new ArrayList<>();
+        List<Meteor> destroyed = new ArrayList<>();
+
+        for (Meteor m : meteors) {
+            for (Bullet pb : playerBullets) {
+                if (spentBullets.contains(pb)) {
+                    continue;
+                }
+                double dx = pb.getX() - m.getX();
+                double dy = pb.getY() - m.getY();
+                double radii = pb.getRadius() + m.getRadius();
+                if (dx * dx + dy * dy <= radii * radii) {
+                    spentBullets.add(pb);
+                    if (m.takeDamage(pb.getDamage())) {
+                        destroyed.add(m);
+                        score += METEOR_KILL_SCORE;
+                        spawnExplosion(m.getX(), m.getY(), m.getRadius());
+                        break;
+                    }
+                }
+            }
+        }
+
+        playerBullets.removeAll(spentBullets);
+        meteors.removeAll(destroyed);
+    }
+
+    /**
+     * Handles meteor bodies ramming the player: the player takes damage
+     * and the meteor is destroyed.
+     */
+    private void checkMeteorPlayerCollisions() {
+        List<Meteor> toRemove = new ArrayList<>();
+        for (Meteor m : meteors) {
+            double nearestX = clampToRange(m.getX(),
+                    player.getX(), player.getX() + player.getWidth());
+            double nearestY = clampToRange(m.getY(),
+                    player.getY(), player.getY() + player.getHeight());
+            double dx = m.getX() - nearestX;
+            double dy = m.getY() - nearestY;
+            if (dx * dx + dy * dy <= (double) m.getRadius() * m.getRadius()) {
+                player.takeDamage();
+                spawnExplosion(m.getX(), m.getY(), m.getRadius());
+                toRemove.add(m);
+            }
+        }
+        meteors.removeAll(toRemove);
+    }
+
+    /**
+     * Removes meteors that have fallen off the bottom of the screen.
+     */
+    private void cleanupMeteors() {
+        List<Meteor> off = new ArrayList<>();
+        for (Meteor m : meteors) {
+            if (m.getY() - m.getRadius() > Player.BOUNDARY_HEIGHT) {
+                off.add(m);
+            }
+        }
+        meteors.removeAll(off);
     }
 
     /**
@@ -667,7 +980,9 @@ public class GameModel {
         playerBullets.clear();
         enemyBullets.clear();
         enemies.clear();
+        meteors.clear();
         effects.clear();
+        boss = null;
         state = GameState.PLAYING;
         score = 0;
         frameCount = 0;
@@ -1007,6 +1322,279 @@ public class GameModel {
          * Returns the maximum hit points.
          *
          * @return max health
+         */
+        public int getMaxHealth() {
+            return maxHealth;
+        }
+    }
+
+    // ========================================================================
+    // Inner class: Meteor
+    // ========================================================================
+
+    /**
+     * Represents a neutral meteor that falls from the top of the screen.
+     * Unlike {@link Enemy}, a meteor has no polarity — any player bullet
+     * can damage it. It drifts downward (bouncing off the side walls) and
+     * is removed once it exits the bottom of the screen.
+     */
+    public static class Meteor {
+
+        /** The x-coordinate of the meteor's center. */
+        private double x;
+
+        /** The y-coordinate of the meteor's center. */
+        private double y;
+
+        /** The horizontal velocity in pixels per update. */
+        private double vx;
+
+        /** The downward velocity in pixels per update. */
+        private double vy;
+
+        /** The radius of the meteor's circular body. */
+        private final int radius;
+
+        /** Remaining hit points. */
+        private int health;
+
+        /** Maximum hit points (for health bar rendering). */
+        private final int maxHealth;
+
+        /**
+         * Creates a new meteor.
+         *
+         * @param x        the initial center x position
+         * @param y        the initial center y position
+         * @param radius   the body radius
+         * @param health   the starting hit points
+         * @param vx       the horizontal velocity
+         * @param vy       the downward velocity
+         */
+        public Meteor(double x, double y, int radius,
+                      int health, double vx, double vy) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.health = health;
+            this.maxHealth = health;
+            this.vx = vx;
+            this.vy = vy;
+        }
+
+        /**
+         * Advances the meteor by one tick.
+         */
+        public void move() {
+            x += vx;
+            y += vy;
+        }
+
+        /**
+         * Flips the horizontal velocity so the meteor bounces off a wall.
+         */
+        public void reverseHorizontal() {
+            vx = -vx;
+        }
+
+        /**
+         * Sets the center x-coordinate (used to clamp against the side walls).
+         *
+         * @param x new center x position
+         */
+        public void setX(double x) {
+            this.x = x;
+        }
+
+        /**
+         * Applies the given amount of damage.
+         *
+         * @param amount the damage to apply
+         * @return true if this damage destroyed the meteor
+         */
+        public boolean takeDamage(int amount) {
+            health -= amount;
+            return health <= 0;
+        }
+
+        /**
+         * Returns the x-coordinate of the center.
+         */
+        public double getX() {
+            return x;
+        }
+
+        /**
+         * Returns the y-coordinate of the center.
+         */
+        public double getY() {
+            return y;
+        }
+
+        /**
+         * Returns the body radius.
+         */
+        public int getRadius() {
+            return radius;
+        }
+
+        /**
+         * Returns the remaining hit points.
+         */
+        public int getHealth() {
+            return health;
+        }
+
+        /**
+         * Returns the maximum hit points.
+         */
+        public int getMaxHealth() {
+            return maxHealth;
+        }
+    }
+
+    // ========================================================================
+    // Inner class: Boss
+    // ========================================================================
+
+    /**
+     * The final boss. A large circular entity that descends slowly to the
+     * top of the field, then hovers and fires radial laser bursts. Each burst
+     * uses a single polarity (alternating CYAN / MAGENTA), so the player must
+     * switch polarity to absorb the incoming fire. The boss is shootable by
+     * any player bullet.
+     */
+    public static class Boss {
+
+        /** The x-coordinate of the boss center. */
+        private double x;
+
+        /** The y-coordinate of the boss center. */
+        private double y;
+
+        /** Remaining hit points. */
+        private int health;
+
+        /** Maximum hit points (for health bar rendering). */
+        private final int maxHealth;
+
+        /** Countdown to the next radial burst. */
+        private int burstTimer;
+
+        /** Whether the boss is destroyed. */
+        private boolean destroyed;
+
+        /**
+         * Creates the final boss near the top-center of the playfield.
+         */
+        public Boss() {
+            this.x = Player.BOUNDARY_WIDTH / 2.0;
+            this.y = -BOSS_RADIUS;
+            this.health = BOSS_MAX_HEALTH;
+            this.maxHealth = BOSS_MAX_HEALTH;
+            this.burstTimer = BOSS_BURST_INTERVAL;
+            this.destroyed = false;
+        }
+
+        /**
+         * Advances the boss by one tick. The boss descends to a hover
+         * position (y = 100) then stays in place.
+         */
+        public void move() {
+            if (y < 100) {
+                y += 0.5; // slow descent into position
+            }
+        }
+
+        /**
+         * Counts down the burst timer.
+         *
+         * @return true if the timer just elapsed and a burst should fire
+         */
+        public boolean tickBurst() {
+            if (y >= 100 && !destroyed) {
+                burstTimer--;
+                if (burstTimer <= 0) {
+                    burstTimer = BOSS_BURST_INTERVAL;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Returns the polarity for the next burst and alternates it.
+         *
+         * @return the polarity to use for this burst
+         */
+        public Polarity consumeBurstPolarity() {
+            Polarity current = lastBurstPolarity == Polarity.CYAN
+                    ? Polarity.MAGENTA : Polarity.CYAN;
+            lastBurstPolarity = current;
+            return current;
+        }
+
+        /** Tracks the last polarity used for burst alternation. */
+        private Polarity lastBurstPolarity = null;
+
+        /**
+         * Applies the given amount of damage to the boss.
+         *
+         * @param amount the damage to apply
+         * @return true if this damage destroyed the boss
+         */
+        public boolean takeDamage(int amount) {
+            if (destroyed) {
+                return false;
+            }
+            health -= amount;
+            if (health <= 0) {
+                health = 0;
+                destroyed = true;
+                return true;
+            }
+            return false;
+        }
+
+        /**
+         * Returns whether the boss has been destroyed.
+         *
+         * @return true if the boss is dead
+         */
+        public boolean isDestroyed() {
+            return destroyed;
+        }
+
+        /**
+         * Returns the x-coordinate of the boss center.
+         */
+        public double getX() {
+            return x;
+        }
+
+        /**
+         * Returns the y-coordinate of the boss center.
+         */
+        public double getY() {
+            return y;
+        }
+
+        /**
+         * Returns the boss body radius.
+         */
+        public int getRadius() {
+            return BOSS_RADIUS;
+        }
+
+        /**
+         * Returns the remaining hit points.
+         */
+        public int getHealth() {
+            return health;
+        }
+
+        /**
+         * Returns the maximum hit points.
          */
         public int getMaxHealth() {
             return maxHealth;

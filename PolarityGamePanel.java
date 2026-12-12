@@ -85,6 +85,12 @@ public class PolarityGamePanel extends GamePanel {
     /** Frame counter driving the enemy spawn cadence. */
     private int spawnTimer;
 
+    /** Remaining frames of the screen shake effect. */
+    private int shakeTimer;
+
+    /** Peak shake magnitude in pixels (decays linearly to 0). */
+    private int shakeMagnitude;
+
     /** Scroll distance (in pixels) driving the parallax star layers. */
     private double scroll;
 
@@ -177,6 +183,11 @@ public class PolarityGamePanel extends GamePanel {
      */
     @Override
     protected void update() {
+        // Decay screen shake.
+        if (shakeTimer > 0) {
+            shakeTimer--;
+        }
+
         // Background scrolls everywhere, including the menus.
         scroll += 1.0;
 
@@ -208,7 +219,13 @@ public class PolarityGamePanel extends GamePanel {
                 model.handleShoot();
             }
 
+            int livesBefore = model.getPlayer().getLives();
             model.update();
+            // Trigger screen shake when the player loses a life.
+            if (model.getPlayer().getLives() < livesBefore) {
+                shakeTimer = 15;
+                shakeMagnitude = 8;
+            }
             maybeSpawnEnemies();
         } else {
             model.update(); // ages visual effects even when not playing
@@ -222,6 +239,10 @@ public class PolarityGamePanel extends GamePanel {
      * fire rate) and fights back with aimed shots.
      */
     private void maybeSpawnEnemies() {
+        // No regular spawning during the boss fight.
+        if (model.isBossActive()) {
+            return;
+        }
         spawnTimer++;
         // Start at every 120 frames, tightening to a floor of 45 frames.
         int interval = Math.max(45, 120 - (spawnTimer / 300));
@@ -231,6 +252,21 @@ public class PolarityGamePanel extends GamePanel {
         if (spawnTimer % interval == 0
                 && model.getEnemies().size() < maxEnemies) {
             model.spawnEnemy();
+        }
+
+        // Meteors fall from stage 2 onward, on a separate cadence that
+        // also tightens as the stage climbs.
+        int stage = model.getStage();
+        if (stage >= 1) {
+            // Meteor spawn interval: every 200 frames, tightening by 25
+            // per stage, floor of 70 frames.
+            int meteorInterval = Math.max(70, 200 - stage * 25);
+            // Cap concurrent meteors: 2 + stage, max 6.
+            int maxMeteors = Math.min(6, 2 + stage);
+            if (spawnTimer % meteorInterval == 0
+                    && model.getMeteors().size() < maxMeteors) {
+                model.spawnMeteor();
+            }
         }
     }
 
@@ -249,6 +285,15 @@ public class PolarityGamePanel extends GamePanel {
                 RenderingHints.VALUE_ANTIALIAS_ON);
         g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                 RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+
+        // Apply screen shake offset if active.
+        if (shakeTimer > 0) {
+            int progress = shakeTimer; // 15 -> 0
+            int mag = (int) (shakeMagnitude * progress / 15.0);
+            int ox = rng.nextInt(2 * mag + 1) - mag;
+            int oy = rng.nextInt(2 * mag + 1) - mag;
+            g2d.translate(ox, oy);
+        }
 
         drawBackground(g2d);
 
@@ -538,6 +583,102 @@ public class PolarityGamePanel extends GamePanel {
             g2d.drawImage(img, cx - 8, cy - 8, null);
         }
 
+        // Neutral meteors: rocky, no polarity glow, any color can shoot them.
+        for (GameModel.Meteor m : model.getMeteors()) {
+            int mcx = (int) Math.round(m.getX());
+            int mcy = (int) Math.round(m.getY());
+            int mr = m.getRadius();
+
+            // Slow tumble, phase-shifted per meteor.
+            double angle = 0.06 * scroll + m.getX() * 0.12;
+            AffineTransform xform = g2d.getTransform();
+            g2d.rotate(angle, mcx, mcy);
+            // Untinted meteor art (it has no polarity color).
+            g2d.drawImage(Assets.get("meteor.png"),
+                    mcx - mr, mcy - mr, 2 * mr, 2 * mr, null);
+            g2d.setTransform(xform);
+
+            // Health bar above the meteor.
+            int hbWidth = mr * 2;
+            int hbHeight = 3;
+            int hbX = mcx - mr;
+            int hbY = mcy - mr - 8;
+            g2d.setColor(new Color(0, 0, 0, 140));
+            g2d.fillRect(hbX - 1, hbY - 1, hbWidth + 2, hbHeight + 2);
+            double hpFrac = (double) m.getHealth() / m.getMaxHealth();
+            g2d.setColor(new Color(60, 60, 70));
+            g2d.fillRect(hbX, hbY, hbWidth, hbHeight);
+            int filledHp = (int) Math.round(hpFrac * hbWidth);
+            g2d.setColor(hpFrac > 0.5 ? new Color(80, 255, 120)
+                    : (hpFrac > 0.25 ? new Color(255, 210, 80)
+                            : new Color(255, 90, 90)));
+            g2d.fillRect(hbX, hbY, filledHp, hbHeight);
+        }
+
+        // Final boss: large dual-polarity orb with a health bar.
+        GameModel.Boss boss = model.getBoss();
+        if (boss != null && !boss.isDestroyed()) {
+            int bcx = (int) Math.round(boss.getX());
+            int bcy = (int) Math.round(boss.getY());
+            int br = boss.getRadius();
+
+            // Pulsing dual halo: cyan outer, magenta inner.
+            Composite old = g2d.getComposite();
+            double pulse = 0.5 + 0.3 * Math.sin(scroll * 0.08);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, (float) (0.4 + 0.3 * pulse)));
+            BufferedImage outerGlow = Assets.tintedScaled("flare.png",
+                    CYAN_COLOR, 0.8f, br * 3, br * 3);
+            g2d.drawImage(outerGlow, bcx - br * 3 / 2, bcy - br * 3 / 2, null);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, (float) (0.4 + 0.3 * pulse)));
+            BufferedImage innerGlow = Assets.tintedScaled("flare.png",
+                    MAGENTA_COLOR, 0.8f, br * 2, br * 2);
+            g2d.drawImage(innerGlow, bcx - br, bcy - br, null);
+            g2d.setComposite(old);
+
+            // Rotating boss body: use the flaming meteor as the core art.
+            double angle = 0.02 * scroll;
+            AffineTransform xform = g2d.getTransform();
+            g2d.rotate(angle, bcx, bcy);
+            BufferedImage bossSprite = Assets.tintedScaled(
+                    "flaming_meteor.png", OVERDRIVE_COLOR, 0.5f,
+                    br * 2, br * 2);
+            g2d.drawImage(bossSprite, bcx - br, bcy - br, 2 * br, 2 * br, null);
+            g2d.setTransform(xform);
+
+            // Bright core.
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.85f));
+            BufferedImage core = Assets.tintedScaled("flare.png",
+                    OVERDRIVE_COLOR, 0.9f, br, br);
+            g2d.drawImage(core, bcx - br / 2, bcy - br / 2, null);
+            g2d.setComposite(old);
+
+            // Boss health bar (wider than enemy bars).
+            int hbWidth = br * 2;
+            int hbHeight = 6;
+            int hbX = bcx - br;
+            int hbY = bcy - br - 14;
+            g2d.setColor(new Color(0, 0, 0, 160));
+            g2d.fillRect(hbX - 2, hbY - 2, hbWidth + 4, hbHeight + 4);
+            double hpFrac = (double) boss.getHealth() / boss.getMaxHealth();
+            g2d.setColor(new Color(40, 40, 50));
+            g2d.fillRect(hbX, hbY, hbWidth, hbHeight);
+            int filledHp = (int) Math.round(hpFrac * hbWidth);
+            g2d.setColor(hpFrac > 0.5 ? new Color(80, 255, 120)
+                    : (hpFrac > 0.25 ? new Color(255, 210, 80)
+                            : new Color(255, 90, 90)));
+            g2d.fillRect(hbX, hbY, filledHp, hbHeight);
+
+            // "BOSS" label above the health bar.
+            g2d.setFont(new Font("Monospaced", Font.BOLD, 14));
+            String label = "★ BOSS ★";
+            int labelW = g2d.getFontMetrics().stringWidth(label);
+            g2d.setColor(OVERDRIVE_COLOR);
+            g2d.drawString(label, bcx - labelW / 2, hbY - 6);
+        }
+
         // Transient visual effects (explosions and absorb flashes).
         BufferedImage explosion = Assets.get("explosion.png");
         for (GameModel.Effect e : model.getEffects()) {
@@ -597,11 +738,13 @@ public class PolarityGamePanel extends GamePanel {
 
         g2d.drawImage(ship, px, py, pw, ph, null);
 
-        // Pause / game over overlays.
+        // Pause / game over / win overlays.
         if (model.getState() == GameModel.GameState.PAUSED) {
             drawOverlay(g2d, "PAUSED", "Press P to resume, ESC for menu");
         } else if (model.getState() == GameModel.GameState.GAME_OVER) {
             drawGameOver(g2d);
+        } else if (model.getState() == GameModel.GameState.WIN) {
+            drawWin(g2d);
         }
     }
 
@@ -634,6 +777,56 @@ public class PolarityGamePanel extends GamePanel {
                 80, 80, null);
         g2d.setTransform(xform);
         g2d.setComposite(old);
+    }
+
+    /**
+     * Draws the victory overlay: a dimmed screen with a triumphant ship,
+     * the "YOU WIN!" title, the final score, and restart hints.
+     *
+     * @param g2d the graphics context
+     */
+    private void drawWin(Graphics2D g2d) {
+        drawOverlay(g2d, "YOU WIN!",
+                "Press R to play again, ESC for menu");
+
+        int cx = PLAY_WIDTH / 2;
+        int cy = PLAY_HEIGHT / 2 - 100;
+
+        // Triumphant ship with a golden aura.
+        Composite old = g2d.getComposite();
+        double pulse = 0.5 + 0.3 * Math.sin(scroll * 0.15);
+        BufferedImage aura = Assets.tintedScaled("flare.png",
+                OVERDRIVE_COLOR, 0.9f, 120, 120);
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, (float) (0.3 + 0.3 * pulse)));
+        g2d.drawImage(aura, cx - 60, cy - 60, null);
+        g2d.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, 0.95f));
+        BufferedImage ship = Assets.tinted("ship_2.png",
+                CYAN_COLOR, 0.5f);
+        g2d.drawImage(ship, cx - 32, cy - 32, 64, 64, null);
+        g2d.setComposite(old);
+
+        // Final score.
+        g2d.setFont(new Font("Monospaced", Font.BOLD, 24));
+        String scoreText = "SCORE: " + model.getScore();
+        int scoreWidth = g2d.getFontMetrics().stringWidth(scoreText);
+        g2d.setColor(OVERDRIVE_COLOR);
+        g2d.drawString(scoreText, cx - scoreWidth / 2, cy + 70);
+
+        // Celebration sparkles around the ship.
+        for (int i = 0; i < 8; i++) {
+            double angle = (Math.PI * 2 / 8) * i + scroll * 0.05;
+            double dist = 50 + 10 * Math.sin(scroll * 0.2 + i);
+            int sx = (int) (cx + Math.cos(angle) * dist);
+            int sy = (int) (cy + Math.sin(angle) * dist);
+            Color sparkleColor = (i % 2 == 0) ? CYAN_COLOR : MAGENTA_COLOR;
+            g2d.setColor(new Color(
+                    sparkleColor.getRed(), sparkleColor.getGreen(),
+                    sparkleColor.getBlue(),
+                    (int) (150 + 100 * Math.sin(scroll * 0.3 + i))));
+            g2d.fillOval(sx - 3, sy - 3, 6, 6);
+        }
     }
 
     /**
@@ -711,6 +904,14 @@ public class PolarityGamePanel extends GamePanel {
             int iy = 34;
             g2d.drawImage(lifeShip, ix, iy, 16, 16, null);
         }
+
+        // Stage indicator (top center): shows the current difficulty stage.
+        String stageText = "STAGE " + (model.getStage() + 1);
+        g2d.setFont(new Font("Monospaced", Font.BOLD, 14));
+        int stageWidth = g2d.getFontMetrics().stringWidth(stageText);
+        int stageX = PLAY_WIDTH / 2 - stageWidth / 2;
+        g2d.setColor(UI_TEXT_COLOR);
+        g2d.drawString(stageText, stageX, 24);
 
         // Energy meter (bottom) with a powerup icon label.
         BufferedImage powerIcon = Assets.get("powerup_icon.png");
@@ -850,7 +1051,8 @@ public class PolarityGamePanel extends GamePanel {
                 screen = Screen.MENU;
                 break;
             case KeyEvent.VK_R:
-                if (model.getState() == GameModel.GameState.GAME_OVER) {
+                if (model.getState() == GameModel.GameState.GAME_OVER
+                        || model.getState() == GameModel.GameState.WIN) {
                     model.resetGame();
                     spawnTimer = 0;
                 }

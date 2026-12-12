@@ -65,14 +65,14 @@ public class PixelSprite {
     }
 
     /**
-     * Attempts to load an image from the src/resources directory.
+     * Attempts to load an image from the assets directory.
      * Falls back to a placeholder rectangle if the image cannot be found.
      *
      * @param imagePath the filename of the image
      */
     protected void loadImage(String imagePath) {
         try {
-            File file = new File("src/resources/" + imagePath);
+            File file = new File("assets/" + imagePath);
             if (!file.exists()) {
                 file = new File(imagePath);
             }
