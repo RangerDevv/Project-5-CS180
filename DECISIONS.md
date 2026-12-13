@@ -47,7 +47,7 @@ Create a pure-Java class GameModel (with no java.awt or javax.swing imports) and
 **Went wrong:** Some later GUI work initially lived outside the model; it was kept separate so non-GUI logic remained testable.
 
 ### Entry 2: Title and game-state flow
-**Prompt(s):** “add a title screen to the game” and “Add game states TITLE, PLAYING, WIN, and GAME_OVER to GamePanel.”  
+**Prompt(s):** “add a title screen to the game” and “Add game states TITLE, PLAYING, WIN, and GAME_OVER to GamePanel.” and "Add game states TITLE, PLAYING, WIN, and GAME_OVER to GamePanel. On TITLE, show the game title, goal, controls (Arrow keys/WASD to move, Space to shoot, Shift/Z to switch polarity, X for Overdrive, N to skip stage), and a Start button/Enter key trigger".
 **Result:** ACCEPTED. `PolarityGamePanel` gained title-screen menu rendering and the play, win, and game-over states.  
 **Verified by:** Ran `java Main.java`, moved through the title menu, opened controls page, and returned to the menu.  
 **Went wrong:** The panel needed `requestFocusInWindow()` so Arrow keys and game controls were received reliably.
