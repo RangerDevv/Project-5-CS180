@@ -296,6 +296,47 @@ public class GameModelTest {
         assertEquals(2, model.getStage());
     }
 
+    @Test
+    public void testShieldPickupIsCollectedWhenPlayerTouchesIt()
+            throws Exception {
+        Player player = model.getPlayer();
+        // Park the player at a known location.
+        player.setX(100);
+        player.setY(300);
+
+        // Spawn a shield pickup directly on top of the player.
+        model.spawnShieldPickup();
+        // Move the pickup into the player's rect.
+        GameModel.ShieldPickup sp =
+                model.getShieldPickups().get(0);
+        setPrivateDouble(sp, "x", player.getX() + player.getWidth() / 2.0);
+        setPrivateDouble(sp, "y", player.getY() + player.getHeight() / 2.0);
+
+        int scoreBefore = model.getScore();
+        model.update();
+
+        // The pickup should have been collected: shield active, score up.
+        assertTrue(player.isShielded(),
+                "shield should be active after touching pickup");
+        assertEquals(scoreBefore + GameModel.SHIELD_PICKUP_SCORE,
+                model.getScore());
+        assertTrue(model.getShieldPickups().isEmpty(),
+                "pickup should be removed after collection");
+    }
+
+    @Test
+    public void testShieldAbsorbsOneHit() {
+        Player player = model.getPlayer();
+        player.activateShield();
+        assertTrue(player.isShielded());
+        boolean alive = player.takeDamage();
+        assertTrue(alive);
+        assertFalse(player.isShielded(),
+                "shield should be consumed by a hit");
+        assertEquals(Player.DEFAULT_LIVES, player.getLives(),
+                "no life should be lost while shielded");
+    }
+
     private static void setPrivateInt(Object target,
                                       String fieldName,
                                       int value) throws RuntimeException {

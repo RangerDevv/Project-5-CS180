@@ -38,6 +38,12 @@ public class Player {
      */
     public static final int OVERDRIVE_DURATION = 300;
 
+    /**
+     * Duration of a shield, in update ticks. While a shield is active the
+     * player absorbs the next hit without losing a life.
+     */
+    public static final int SHIELD_DURATION = 360;
+
     /** Horizontal thrust acceleration (pixels per tick per tick). */
     public static final double THRUST_ACCEL = 0.45;
 
@@ -83,6 +89,9 @@ public class Player {
     /** Remaining ticks of overdrive mode (0 when inactive). */
     private int overdriveTimer;
 
+    /** Remaining ticks of the shield (0 when not shielded). */
+    private int shieldTimer;
+
     /**
      * Creates a new Player at the specified position with default dimensions.
      *
@@ -100,6 +109,7 @@ public class Player {
         this.absorbedEnergy = MIN_ABSORBED_ENERGY;
         this.activePolarity = Polarity.CYAN;
         this.overdriveTimer = 0;
+        this.shieldTimer = 0;
     }
 
     /**
@@ -117,6 +127,7 @@ public class Player {
         this.absorbedEnergy = MIN_ABSORBED_ENERGY;
         this.activePolarity = Polarity.CYAN;
         this.overdriveTimer = 0;
+        this.shieldTimer = 0;
     }
 
     // --- Getters ---
@@ -392,11 +403,17 @@ public class Player {
     }
 
     /**
-     * Reduces the player's lives by one.
+     * Applies a hit to the player. If a shield is active the shield
+     * absorbs the hit and no life is lost; otherwise one life is removed.
      *
      * @return true if the player still has lives remaining, false if game over
      */
     public boolean takeDamage() {
+        if (shieldTimer > 0) {
+            // The shield absorbs the hit and is consumed.
+            shieldTimer = 0;
+            return true;
+        }
         lives--;
         return lives > 0;
     }
@@ -456,5 +473,50 @@ public class Player {
     public void clearOverdrive() {
         overdriveTimer = 0;
         absorbedEnergy = MIN_ABSORBED_ENERGY;
+    }
+
+    // --- Shield Methods ---
+
+    /**
+     * Activates (or refreshes) the player's shield for
+     * {@link #SHIELD_DURATION} ticks.
+     */
+    public void activateShield() {
+        shieldTimer = SHIELD_DURATION;
+    }
+
+    /**
+     * Returns whether the shield is currently active.
+     *
+     * @return true if the shield timer is running
+     */
+    public boolean isShielded() {
+        return shieldTimer > 0;
+    }
+
+    /**
+     * Returns the remaining shield duration in ticks (0 when inactive).
+     *
+     * @return ticks left on the shield
+     */
+    public int getShieldTimer() {
+        return shieldTimer;
+    }
+
+    /**
+     * Counts the shield timer down by one tick. Does nothing when
+     * the shield is inactive.
+     */
+    public void tickShield() {
+        if (shieldTimer > 0) {
+            shieldTimer--;
+        }
+    }
+
+    /**
+     * Cancels the shield.
+     */
+    public void clearShield() {
+        shieldTimer = 0;
     }
 }

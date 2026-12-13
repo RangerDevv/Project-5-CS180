@@ -379,14 +379,24 @@ public class PolarityGamePanel extends GamePanel {
         Composite old = g2d.getComposite();
         g2d.setComposite(AlphaComposite.getInstance(
                 AlphaComposite.SRC_OVER, (float) pulse));
-        g2d.drawImage(glow, cx - 70, 306, null);
+        g2d.drawImage(glow, cx - 70, 326, null);
         g2d.setComposite(old);
-        g2d.drawImage(ship, cx - 32, 282, 64, 64, null);
+        g2d.drawImage(ship, cx - 32, 302, 64, 64, null);
+
+        // Goal statement so the player knows the win condition up front.
+        g2d.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        g2d.setColor(new Color(170, 175, 195));
+        String goal = "GOAL: Absorb matching bullets, survive the waves, and";
+        int goalWidth = g2d.getFontMetrics().stringWidth(goal);
+        g2d.drawString(goal, cx - goalWidth / 2, 392);
+        String goal2 = "defeat the BOSS to win.";
+        int goal2Width = g2d.getFontMetrics().stringWidth(goal2);
+        g2d.drawString(goal2, cx - goal2Width / 2, 410);
 
         // Menu options with cursor.
         g2d.setFont(new Font("Monospaced", Font.BOLD, 26));
         for (int i = 0; i < MENU_OPTIONS.length; i++) {
-            int y = 430 + i * 50;
+            int y = 450 + i * 50;
             String option = MENU_OPTIONS[i];
             int optionWidth = g2d.getFontMetrics().stringWidth(option);
             int x = cx - optionWidth / 2;
@@ -427,32 +437,34 @@ public class PolarityGamePanel extends GamePanel {
             "SPACE        Shoot",
             "E            Toggle polarity",
             "P            Pause / resume",
+            "N            Skip to next stage",
+            "B            Skip to boss",
             "ESCAPE       Back to menu",
             "R            Restart (game over)",
             "",
             "Same-color bullets are ABSORBED.",
             "Opposite-color bullets deal DAMAGE.",
             "",
-            "Fill the ENERGY meter with absorbed",
-            "bullets to trigger OVERDRIVE:",
-            "faster, stronger shots!",
-            "",
-            "Enemies have HEALTH bars.",
-            "They shoot back - destroy them first!"
+            "Fill ENERGY for OVERDRIVE: faster,",
+            "stronger shots! Catch the green SHIELD",
+            "pickup to block one hit.",
+            "Enemies have HP bars - destroy them!"
         };
         g2d.setFont(new Font("Monospaced", Font.PLAIN, 18));
-        int y = 200;
+        int y = 190;
         for (String line : lines) {
             int lineWidth = g2d.getFontMetrics().stringWidth(line);
             if (line.contains("ABSORBED")) {
                 g2d.setColor(CYAN_COLOR);
             } else if (line.contains("DAMAGE")) {
                 g2d.setColor(MAGENTA_COLOR);
+            } else if (line.contains("SHIELD")) {
+                g2d.setColor(new Color(100, 255, 150));
             } else {
                 g2d.setColor(UI_TEXT_COLOR);
             }
             g2d.drawString(line, cx - lineWidth / 2, y);
-            y += 38;
+            y += 32;
         }
 
         // Legend: cyan and magenta enemy meteors with matching flares.
@@ -615,6 +627,23 @@ public class PolarityGamePanel extends GamePanel {
             g2d.fillRect(hbX, hbY, filledHp, hbHeight);
         }
 
+        // Shield pickups: a green powerup icon with a soft pulse.
+        for (GameModel.ShieldPickup sp : model.getShieldPickups()) {
+            int scx = (int) Math.round(sp.getX());
+            int scy = (int) Math.round(sp.getY());
+            int sr = sp.getRadius();
+            Composite old = g2d.getComposite();
+            double spPulse = 0.55 + 0.35 * Math.sin(scroll * 0.25);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, (float) spPulse));
+            BufferedImage spGlow = Assets.tintedScaled("flare.png",
+                    new Color(90, 255, 150), 0.8f, sr * 3, sr * 3);
+            g2d.drawImage(spGlow, scx - sr * 3 / 2, scy - sr * 3 / 2, null);
+            g2d.setComposite(old);
+            g2d.drawImage(Assets.get("powerup_icon.png"),
+                    scx - sr, scy - sr, sr * 2, sr * 2, null);
+        }
+
         // Final boss: large dual-polarity orb with a health bar.
         GameModel.Boss boss = model.getBoss();
         if (boss != null && !boss.isDestroyed()) {
@@ -709,8 +738,12 @@ public class PolarityGamePanel extends GamePanel {
 
         // Player ship: the dart sprite tinted by active polarity,
         // with a flickering engine flare beneath it.
+        // Two-frame animation: the sprite alternates between ship_1 and
+        // ship_2 every 8 frames so the hull visibly changes while in play.
         Color playerColor = polarityColor(p.getActivePolarity());
-        BufferedImage ship = Assets.tinted("ship_2.png", playerColor, 0.5f);
+        String shipFrame = ((int) (scroll / 8) % 2 == 0)
+                ? "ship_1.png" : "ship_2.png";
+        BufferedImage ship = Assets.tinted(shipFrame, playerColor, 0.5f);
         int px = p.getX();
         int py = p.getY();
         int pw = p.getWidth();
@@ -737,6 +770,20 @@ public class PolarityGamePanel extends GamePanel {
         g2d.setComposite(old);
 
         g2d.drawImage(ship, px, py, pw, ph, null);
+
+        // Active shield bubble: a translucent green ring around the ship.
+        if (p.isShielded()) {
+            int sr = Math.max(pw, ph) / 2 + 10;
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.35f));
+            g2d.setColor(new Color(90, 255, 150));
+            g2d.fillOval(px + pw / 2 - sr, py + ph / 2 - sr, sr * 2, sr * 2);
+            g2d.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.9f));
+            g2d.setStroke(new java.awt.BasicStroke(2f));
+            g2d.drawOval(px + pw / 2 - sr, py + ph / 2 - sr, sr * 2, sr * 2);
+            g2d.setStroke(new java.awt.BasicStroke(1f));
+        }
 
         // Pause / game over / win overlays.
         if (model.getState() == GameModel.GameState.PAUSED) {
@@ -1055,6 +1102,21 @@ public class PolarityGamePanel extends GamePanel {
                         || model.getState() == GameModel.GameState.WIN) {
                     model.resetGame();
                     spawnTimer = 0;
+                }
+                break;
+            case KeyEvent.VK_N:
+                // Skip to the next stage (and on to the boss) so the full
+                // game can be seen quickly. Only while playing.
+                if (model.getState() == GameModel.GameState.PLAYING
+                        && !model.isBossActive()) {
+                    model.advanceStage();
+                }
+                break;
+            case KeyEvent.VK_B:
+                // Skip straight to the final boss / win condition.
+                if (model.getState() == GameModel.GameState.PLAYING
+                        && !model.isBossActive()) {
+                    model.skipToBoss();
                 }
                 break;
             default:

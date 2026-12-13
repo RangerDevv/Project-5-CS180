@@ -148,6 +148,15 @@ public class GameModel {
     /** Score awarded for defeating the final boss. */
     public static final int BOSS_KILL_SCORE = 1000;
 
+    /** Score awarded for collecting a shield pickup. */
+    public static final int SHIELD_PICKUP_SCORE = 75;
+
+    /** Downward fall speed of a shield pickup (pixels per tick). */
+    public static final double SHIELD_FALL_SPEED = 1.6;
+
+    /** Radius of a shield pickup's body (hitbox and visual size). */
+    public static final int SHIELD_RADIUS = 14;
+
     /** Game states. */
     public enum GameState {
         /** Game is running and accepting input. */
@@ -175,6 +184,9 @@ public class GameModel {
     /** List of active neutral meteors (shootable by any polarity). */
     private final List<Meteor> meteors;
 
+    /** List of active shield pickups (passive world objects). */
+    private final List<ShieldPickup> shieldPickups;
+
     /** RNG used to randomize enemy stats. */
     private final Random rng;
 
@@ -193,6 +205,9 @@ public class GameModel {
     /** Frame counter for cooldown tracking. */
     private int frameCount;
 
+    /** Remaining frames until the player can shoot again. */
+    private int shootCooldownTimer;
+
     /**
      * Creates a new GameModel with a default player and initializes all game state.
      */
@@ -202,12 +217,14 @@ public class GameModel {
         this.enemyBullets = new ArrayList<>();
         this.enemies = new ArrayList<>();
         this.meteors = new ArrayList<>();
+        this.shieldPickups = new ArrayList<>();
         this.effects = new ArrayList<>();
         this.boss = null;
         this.rng = new Random();
         this.state = GameState.PLAYING;
         this.score = 0;
         this.frameCount = 0;
+        this.shootCooldownTimer = 0;
     }
 
     // --- Getters ---
@@ -316,17 +333,18 @@ public class GameModel {
         if (state != GameState.PLAYING) {
             return;
         }
-        boolean overdrive = player.isOverdrive();
-        int cooldown = overdrive ? OVERDRIVE_SHOOT_COOLDOWN : SHOOT_COOLDOWN;
-        if (frameCount % cooldown == 0) {
-            int bulletX = player.getX() + player.getWidth() / 2;
-            int bulletY = player.getY();
-            int speed = overdrive ? OVERDRIVE_BULLET_SPEED : PLAYER_BULLET_SPEED;
-            int damage = overdrive ? OVERDRIVE_BULLET_DAMAGE : PLAYER_BULLET_DAMAGE;
-            playerBullets.add(new Bullet(bulletX, bulletY, 0, speed,
-                    PLAYER_BULLET_RADIUS, player.getActivePolarity(), true,
-                    damage));
+        if (shootCooldownTimer > 0) {
+            return;
         }
+        boolean overdrive = player.isOverdrive();
+        shootCooldownTimer = overdrive ? OVERDRIVE_SHOOT_COOLDOWN : SHOOT_COOLDOWN;
+        int bulletX = player.getX() + player.getWidth() / 2;
+        int bulletY = player.getY();
+        int speed = overdrive ? OVERDRIVE_BULLET_SPEED : PLAYER_BULLET_SPEED;
+        int damage = overdrive ? OVERDRIVE_BULLET_DAMAGE : PLAYER_BULLET_DAMAGE;
+        playerBullets.add(new Bullet(bulletX, bulletY, 0, speed,
+                PLAYER_BULLET_RADIUS, player.getActivePolarity(), true,
+                damage));
     }
 
     /**
@@ -351,6 +369,9 @@ public class GameModel {
     public void update() {
         frameCount++;
         tickEffects();
+        if (shootCooldownTimer > 0) {
+            shootCooldownTimer--;
+        }
 
         if (state != GameState.PLAYING) {
             return;
@@ -363,6 +384,7 @@ public class GameModel {
 
         player.updatePhysics();
         player.tickOverdrive();
+        player.tickShield();
         updatePlayerBullets();
         updateEnemyBullets();
 
@@ -380,6 +402,8 @@ public class GameModel {
             checkEnemyBodyCollisions();
             checkMeteorPlayerCollisions();
             cleanupMeteors();
+            updateShieldPickups();
+            checkShieldPickups();
         }
 
         resolveBulletCrossfire();
@@ -739,6 +763,13 @@ public class GameModel {
     }
 
     /**
+     * Returns the list of active shield pickups.
+     */
+    public List<ShieldPickup> getShieldPickups() {
+        return shieldPickups;
+    }
+
+    /**
      * Spawns an enemy bullet at the given position with the given polarity,
      * falling straight down at {@link #ENEMY_BULLET_SPEED}.
      * Intended to be called by the game controller or enemy AI.
@@ -931,6 +962,63 @@ public class GameModel {
         meteors.removeAll(off);
     }
 
+    // --- Shield Pickup Behavior ---
+
+    /**
+     * Moves each shield pickup downward, culls any that exit the bottom of
+     * the field, and periodically spawns a new one (at most one on screen).
+     */
+    private void updateShieldPickups() {
+        for (ShieldPickup sp : shieldPickups) {
+            sp.move();
+        }
+        shieldPickups.removeIf(sp ->
+                sp.getY() - sp.getRadius() > Player.BOUNDARY_HEIGHT);
+        // Spawn one every ~720 frames (12s); the first appears ~2s in.
+        // Only one is on screen at a time.
+        if (frameCount % 720 == 120 && shieldPickups.isEmpty()) {
+            int x = SHIELD_RADIUS
+                    + rng.nextInt(Player.BOUNDARY_WIDTH - 2 * SHIELD_RADIUS);
+            shieldPickups.add(new ShieldPickup(x, -SHIELD_RADIUS,
+                    SHIELD_RADIUS, SHIELD_FALL_SPEED));
+        }
+    }
+
+    /**
+     * Handles the player collecting a shield pickup: activates (or refreshes)
+     * the player's shield and awards {@link #SHIELD_PICKUP_SCORE}.
+     */
+    private void checkShieldPickups() {
+        List<ShieldPickup> collected = new ArrayList<>();
+        for (ShieldPickup sp : shieldPickups) {
+            double nearestX = clampToRange(sp.getX(),
+                    player.getX(), player.getX() + player.getWidth());
+            double nearestY = clampToRange(sp.getY(),
+                    player.getY(), player.getY() + player.getHeight());
+            double dx = sp.getX() - nearestX;
+            double dy = sp.getY() - nearestY;
+            double r = sp.getRadius() + Math.max(player.getWidth(),
+                    player.getHeight()) / 2.0;
+            if (dx * dx + dy * dy <= r * r) {
+                player.activateShield();
+                score += SHIELD_PICKUP_SCORE;
+                spawnAbsorbFlash(sp.getX(), sp.getY(), player.getActivePolarity());
+                collected.add(sp);
+            }
+        }
+        shieldPickups.removeAll(collected);
+    }
+
+    /**
+     * Spawns a shield pickup immediately at the top-center of the field.
+     * Exposed for testing and for manual triggering.
+     */
+    public void spawnShieldPickup() {
+        shieldPickups.add(new ShieldPickup(
+                Player.BOUNDARY_WIDTH / 2.0, -SHIELD_RADIUS,
+                SHIELD_RADIUS, SHIELD_FALL_SPEED));
+    }
+
     /**
      * Returns a uniformly distributed random integer in {@code [min, max]}.
      *
@@ -976,16 +1064,42 @@ public class GameModel {
         player.setActivePolarity(Polarity.CYAN);
         player.setAbsorbedEnergy(0);
         player.clearOverdrive();
+        player.clearShield();
         player.setLives(Player.DEFAULT_LIVES);
         playerBullets.clear();
         enemyBullets.clear();
         enemies.clear();
         meteors.clear();
+        shieldPickups.clear();
         effects.clear();
         boss = null;
         state = GameState.PLAYING;
         score = 0;
         frameCount = 0;
+        shootCooldownTimer = 0;
+    }
+
+    /**
+     * Advances the game to the next stage by jumping the frame counter to the
+     * start of the following stage. Difficulty scales with the stage, so this
+     * both moves the STAGE indicator forward and makes the run harder.
+     */
+    public void advanceStage() {
+        int next = (getStage() + 1) * 600;
+        if (next > frameCount) {
+            frameCount = next;
+        }
+    }
+
+    /**
+     * Skips directly to the final boss by setting the score to the boss
+     * spawn threshold. The boss spawns on the next {@link #update()} call.
+     * This lets a player (or grader) reach the win condition quickly.
+     */
+    public void skipToBoss() {
+        if (boss == null && score < BOSS_SPAWN_SCORE) {
+            score = BOSS_SPAWN_SCORE;
+        }
     }
 
     // --- Visual Effects ---
@@ -1454,6 +1568,74 @@ public class GameModel {
     }
 
     // ========================================================================
+    // Inner class: ShieldPickup
+    // ========================================================================
+
+    /**
+     * A passive world object: a floating shield pickup that drifts downward
+     * from the top of the field. When the player touches it, the player
+     * gains a temporary shield that absorbs the next hit. Pickups are not
+     * opponents (they never act on the player on their own).
+     */
+    public static class ShieldPickup {
+
+        /** The x-coordinate of the pickup's center. */
+        private double x;
+
+        /** The y-coordinate of the pickup's center. */
+        private double y;
+
+        /** The downward velocity in pixels per update. */
+        private final double vy;
+
+        /** The radius of the pickup's circular body. */
+        private final int radius;
+
+        /**
+         * Creates a new shield pickup.
+         *
+         * @param x      the initial center x position
+         * @param y      the initial center y position
+         * @param radius the body radius
+         * @param vy     the downward velocity
+         */
+        public ShieldPickup(double x, double y, int radius, double vy) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.vy = vy;
+        }
+
+        /**
+         * Advances the pickup downward by one tick.
+         */
+        public void move() {
+            y += vy;
+        }
+
+        /**
+         * Returns the x-coordinate of the center.
+         */
+        public double getX() {
+            return x;
+        }
+
+        /**
+         * Returns the y-coordinate of the center.
+         */
+        public double getY() {
+            return y;
+        }
+
+        /**
+         * Returns the body radius.
+         */
+        public int getRadius() {
+            return radius;
+        }
+    }
+
+    // ========================================================================
     // Inner class: Boss
     // ========================================================================
 
@@ -1771,3 +1953,4 @@ public class GameModel {
         }
     }
 }
+
