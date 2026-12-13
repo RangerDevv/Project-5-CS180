@@ -95,7 +95,7 @@ Create a pure-Java class GameModel (with no java.awt or javax.swing imports) and
 **Went wrong:** None.
 
 ### Entry 10: Boss, stages, win/loss, and restart
-**Prompt(s):** “Spawn a boss at 2500 score, let any polarity damage it, then show win or game-over and support a fresh reset.”  
+**Prompt(s):** “Spawn a boss at 2500 score, let any polarity damage it, then show win or game-over and fix the restart screen.”  
 **Result:** ACCEPTED. Stage difficulty advances, the boss appears at 2500 score and attacks with radial bursts, and defeat or depletion of three lives reaches the win or game-over state. R resets the game to a fresh state.  
 **Verified by:** Ran boss-victory and final-life tests, then ran `java Main.java` and verified R restarts after both outcomes.  
 **Went wrong:** None.
